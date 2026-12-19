@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { AppWindow, ImagePlus, Mic, Monitor, Square } from 'lucide-react'
+import { AppWindow, ImagePlus, Mic, Monitor, Square, Upload } from 'lucide-react'
 import { ActionDialog } from '../../components/ActionDialog'
 import { Select } from '../../components/ui/Select'
 import { PreviewDialog } from '../review/NotebookExtras'
 import { useTopicStore } from '../../stores/topicStore'
 import { meeting, post } from '../review/fixtures'
+import { previewStates, type PreviewState } from '../review/previewStates'
 
-import { engines, type Capture, type Engine } from './workspaceFixtures'
+import { engines, sampleFile, type Capture, type Engine } from './workspaceFixtures'
 
 const labels: Record<Capture, string> = {
   ready: '准备录制', starting: '正在准备音源', recording: '正在保存原音', reconnecting: '转写中断，原音继续保存',
@@ -21,14 +22,22 @@ interface Props {
   localOnly: boolean
   setLocalOnly: (value: boolean) => void
   ready: boolean
+  volcReady?: boolean
+  storageReady?: boolean
+  uploadTask?: PreviewState
+  onUploadSubmit?: () => void
+  onOpenFiles?: () => void
   onConfigure: () => void
+  onConfigureVolc?: () => void
+  onConfigureStorage?: () => void
   onStart: () => void
   onReview: () => void
   onRemoveAudio: () => void
   onInsertImage: (seconds: number) => void
 }
 
-export function WorkspaceRecording({ capture, setCapture, engine, setEngine, localOnly, setLocalOnly, ready, onConfigure, onStart, onReview, onRemoveAudio, onInsertImage }: Props) {
+export function WorkspaceRecording({ capture, setCapture, engine, setEngine, localOnly, setLocalOnly, ready, volcReady, storageReady = true, uploadTask = 'ready', onUploadSubmit, onOpenFiles, onConfigure, onConfigureVolc, onConfigureStorage, onStart, onReview, onRemoveAudio, onInsertImage }: Props) {
+  const uploadVolcReady = volcReady ?? ready
   const [system, setSystem] = useState(true)
   const [microphone, setMicrophone] = useState(true)
   const [device, setDevice] = useState('default')
@@ -43,6 +52,7 @@ export function WorkspaceRecording({ capture, setCapture, engine, setEngine, loc
   const [storageNotice, setStorageNotice] = useState('')
   const [deleteAudio, setDeleteAudio] = useState(false)
   const [audioRemoved, setAudioRemoved] = useState(false)
+  const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const active = capture === 'recording' || capture === 'reconnecting'
   const setup = capture === 'ready' || capture === 'starting'
@@ -100,7 +110,20 @@ export function WorkspaceRecording({ capture, setCapture, engine, setEngine, loc
       </div>
       {!localOnly && !ready && <div className="workspace-feedback" role="status"><span>{engine === engines[0] ? '火山转写凭据未配置' : '本地识别服务未就绪'}</span><button className="note-text-button" onClick={onConfigure}>配置转写服务</button></div>}
       {!system && !microphone && <p role="status">请选择至少一个音源。</p>}
-      <button className="note-primary" ref={startButton} data-settings-return-focus disabled={(!system && !microphone) || (!localOnly && !ready)} onClick={chooseSource}><Mic size={16} />开始录制</button>
+      <div className="workspace-row">
+        <button className="note-primary" ref={startButton} data-settings-return-focus disabled={(!system && !microphone) || (!localOnly && !ready)} onClick={chooseSource}><Mic size={16} />开始录制</button>
+        <button className="note-text-button" onClick={() => setUploadDialogOpen(true)}><Upload size={16} />上传录音转写</button>
+      </div>
+    </section>}
+    {setup && uploadTask !== 'ready' && <section className="workspace-section" aria-label="主页转写任务">
+      <div className="workspace-row">
+        <h2>{sampleFile}</h2>
+        <span className="workspace-status" role="status">{previewStates[uploadTask]}</span>
+      </div>
+      <div className="workspace-row">
+        {uploadTask === 'completed' && <button className="note-primary" onClick={onReview}>查看转写</button>}
+        {onOpenFiles && <button className="note-text-button" onClick={onOpenFiles}>在文件页查看</button>}
+      </div>
     </section>}
     {active && <>
       <section className="workspace-section workspace-capture-controls" aria-label="录制状态">
@@ -154,6 +177,18 @@ export function WorkspaceRecording({ capture, setCapture, engine, setEngine, loc
         <details className="workspace-disclosure"><summary>来源状态预览</summary><div className="workspace-row">
           {Object.entries({ ready: '可选择', loading: '读取中', empty: '无可用来源', denied: '权限拒绝' }).map(([value, label]) => <button key={value} className="workspace-option" aria-pressed={sourceState === value} onClick={() => { setSource(''); setSourceState(value) }}>{label}</button>)}
         </div></details>
+      </div>
+    </PreviewDialog>
+    <PreviewDialog open={uploadDialogOpen} title="确认上传录音并转写" onClose={() => setUploadDialogOpen(false)}>
+      <div className="workspace-flow">
+        <p><strong>{sampleFile}</strong> · 12 分 30 秒 · 火山标准文件转写 2.0</p>
+        <p>确认后将保存本地原音并上传临时副本至私有对象存储，可能产生火山转写费用；完成后自动清理临时副本，原文件保留。</p>
+        {!uploadVolcReady && <div className="workspace-feedback" role="alert"><span>缺少火山识别凭据，未上传。</span><button className="note-text-button" onClick={() => { setUploadDialogOpen(false); (onConfigureVolc ?? onConfigure)() }}>配置火山凭据</button></div>}
+        {uploadVolcReady && !storageReady && <div className="workspace-feedback" role="alert"><span>缺少私有临时存储配置，未上传。</span>{onConfigureStorage && <button className="note-text-button" onClick={() => { setUploadDialogOpen(false); onConfigureStorage() }}>配置私有存储</button>}</div>}
+        <div className="workspace-row">
+          <button className="note-primary" disabled={!uploadVolcReady || !storageReady} onClick={() => { setUploadDialogOpen(false); onUploadSubmit?.() }}>确认上传并转写（可能计费）</button>
+          <button className="note-text-button" onClick={() => setUploadDialogOpen(false)}>取消</button>
+        </div>
       </div>
     </PreviewDialog>
     <ActionDialog open={deleteAudio} title="删除本地原音？" description="文字稿继续保留。删除后无法再通过原音回听或提交会后转写。" onClose={() => setDeleteAudio(false)} actions={[{ label: '取消', onClick: () => setDeleteAudio(false) }, { label: '删除原音', variant: 'danger', onClick: () => { setDeleteAudio(false); setAudioRemoved(true); onRemoveAudio(); setStorageNotice('示例原音已移除') } }]} />

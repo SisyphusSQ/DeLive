@@ -2,6 +2,18 @@ import { reviewVersions, selectedReviewVersion, reviewExport, canExportTimed } f
 import { useEffect } from 'react'
 import { useSessionStore } from '../stores/sessionStore'
 import { getTags, getTopics } from '../utils/settingsStorage'
+import { restoringBackup } from '../services/completeBackup'
+import { classifyThrownError, TranscribeError } from '../../../shared/transcribeContract'
+import {
+  fileTaskApi,
+  isIdempotencyKeyInFlight,
+  listTranscribeTasks,
+  queryTranscribeTask,
+  retryTranscribeTask,
+  runWithIdempotencyKey,
+  submitVolcAudioFileUnlocked,
+  toTranscribeTaskView,
+} from '../utils/volcFileApi'
 import type {
   SessionSummary,
   SessionDetail,
@@ -185,7 +197,148 @@ export function useApiIpcResponder(ready: boolean): void {
       }),
     )
 
+    if (api.onCliTranscribeSubmit && api.cliRespondTranscribeSubmit) {
+      const respondSubmit = api.cliRespondTranscribeSubmit
+      cleanups.push(
+        api.onCliTranscribeSubmit((requestId, payload) => {
+          void (async () => {
+            try {
+              if (restoringBackup) {
+                throw new TranscribeError('LIBRARY_UNAVAILABLE', '正在恢复备份，暂时无法发起转写任务，请等待恢复完成后重试')
+              }
+              const sourceFingerprint = `sha256:${payload.contentSha256}`
+              let effectiveKey = payload.idempotencyKey
+              let aliasIdempotencyKey: string | undefined
+              let pendingSessionId: string | undefined
+              if (payload.idempotencyKeyAuto) {
+                try {
+                  const pending = await fileTaskApi().findPendingReservation?.(sourceFingerprint)
+                  if (pending && !isIdempotencyKeyInFlight(pending.idempotencyKey)) {
+                    if (payload.idempotencyKey && payload.idempotencyKey !== pending.idempotencyKey) {
+                      aliasIdempotencyKey = payload.idempotencyKey
+                    }
+                    effectiveKey = pending.idempotencyKey
+                    pendingSessionId = pending.sessionId
+                  }
+                } catch {
+                  // Non-fatal: continue with the auto-generated key if lookup is unavailable.
+                }
+              }
+              const executeSubmit = async () => {
+                for (const checkKey of aliasIdempotencyKey && effectiveKey ? [effectiveKey, aliasIdempotencyKey] : effectiveKey ? [effectiveKey] : []) {
+                  const existing = await fileTaskApi().findByIdempotencyKey?.(checkKey)
+                  if (existing) {
+                    if (!existing.sourceFingerprint || existing.sourceFingerprint !== sourceFingerprint) {
+                      throw new TranscribeError('TASK_IN_PROGRESS', '该幂等键已关联其他录音文件，请更换幂等键或查询原任务')
+                    }
+                    return existing
+                  }
+                }
+                // Bind auto-generated alias key durably on the reservation BEFORE slow file read/decoding
+                // so a crash or disconnect during decoding still lets explicit replay of aliasIdempotencyKey locate the reservation.
+                if (effectiveKey && aliasIdempotencyKey && pendingSessionId && fileTaskApi().reserveImport) {
+                  const bound = await fileTaskApi().reserveImport!(effectiveKey, sourceFingerprint, pendingSessionId, aliasIdempotencyKey)
+                  if (bound.existingTask) return bound.existingTask
+                }
+                if (!api.cliReadImport) {
+                  throw new TranscribeError('LIBRARY_UNAVAILABLE', '当前桌面版本不支持 CLI 文件导入')
+                }
+                const imported = await api.cliReadImport(payload.importToken)
+                const bytes = imported.bytes instanceof Uint8Array
+                  ? imported.bytes
+                  : new Uint8Array(imported.bytes)
+                // Avoid copying the entire file buffer on the normal zero-offset ArrayBuffer IPC path.
+                const blobPart: BlobPart =
+                  bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+                    ? bytes.buffer
+                    : bytes.slice().buffer
+                const file = new File([blobPart], imported.fileName || payload.fileName)
+                return submitVolcAudioFileUnlocked(file, {
+                  source: 'cli',
+                  title: payload.title,
+                  idempotencyKey: effectiveKey,
+                  aliasIdempotencyKey,
+                  contentSha256: imported.contentSha256 || payload.contentSha256,
+                })
+              }
+              const job = await runWithIdempotencyKey(effectiveKey, sourceFingerprint, () =>
+                aliasIdempotencyKey
+                  ? runWithIdempotencyKey(aliasIdempotencyKey, sourceFingerprint, executeSubmit)
+                  : executeSubmit(),
+              )
+              respondSubmit(requestId, { ok: true, data: toTranscribeTaskView(job, { includeAdoptedVersion: true }) })
+            } catch (error) {
+              respondSubmit(requestId, { ok: false, error: classifyThrownError(error) })
+            }
+          })()
+        }),
+      )
+    }
+
+    if (api.onCliTranscribeList && api.cliRespondTranscribeList) {
+      const respondList = api.cliRespondTranscribeList
+      cleanups.push(
+        api.onCliTranscribeList((requestId, limit) => {
+          void (async () => {
+            try {
+              if (restoringBackup) {
+                throw new TranscribeError('LIBRARY_UNAVAILABLE', '正在恢复备份，暂时无法读取转写任务，请等待恢复完成后重试')
+              }
+              const listed = await listTranscribeTasks(limit)
+              respondList(requestId, { ok: true, data: listed })
+            } catch (error) {
+              respondList(requestId, { ok: false, error: classifyThrownError(error) })
+            }
+          })()
+        }),
+      )
+    }
+
+    if (api.onCliTranscribeStatus && api.cliRespondTranscribeStatus) {
+      const respondStatus = api.cliRespondTranscribeStatus
+      cleanups.push(
+        api.onCliTranscribeStatus((requestId, taskId) => {
+          void (async () => {
+            try {
+              if (restoringBackup) {
+                throw new TranscribeError('LIBRARY_UNAVAILABLE', '正在恢复备份，暂时无法查询转写任务，请等待恢复完成后重试')
+              }
+              const task = await queryTranscribeTask(taskId)
+              respondStatus(requestId, { ok: true, data: task })
+            } catch (error) {
+              respondStatus(requestId, { ok: false, error: classifyThrownError(error) })
+            }
+          })()
+        }),
+      )
+    }
+
+    if (api.onCliTranscribeRetry && api.cliRespondTranscribeRetry) {
+      const respondRetry = api.cliRespondTranscribeRetry
+      cleanups.push(
+        api.onCliTranscribeRetry((requestId, taskId) => {
+          void (async () => {
+            try {
+              if (restoringBackup) {
+                throw new TranscribeError('LIBRARY_UNAVAILABLE', '正在恢复备份，暂时无法重试转写任务，请等待恢复完成后重试')
+              }
+              const task = await retryTranscribeTask(taskId)
+              respondRetry(requestId, { ok: true, data: task })
+            } catch (error) {
+              respondRetry(requestId, { ok: false, error: classifyThrownError(error) })
+            }
+          })()
+        }),
+      )
+    }
+
+    const notifyUnready = () => api.apiNotifyResponderReady?.(false)
+    window.addEventListener('beforeunload', notifyUnready)
+    api.apiNotifyResponderReady?.(true)
+
     return () => {
+      window.removeEventListener('beforeunload', notifyUnready)
+      api.apiNotifyResponderReady?.(false)
       cleanups.forEach(fn => fn())
     }
   }, [ready])

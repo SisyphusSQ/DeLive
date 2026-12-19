@@ -194,7 +194,7 @@ export function useFileTranscription() {
 
   const submitFile = useCallback(async (file: File, config: FileTranscriptionConfig) => {
     const providerId = config.provider
-    if (providerId === 'volc') return importVolcFile(file)
+    if (providerId === 'volc') return importVolcFile(file, { source: 'file' })
     const settingsState = useSettingsStore.getState()
     const providerConfig: ProviderConfigData = buildProviderConnectConfig(
       settingsState.getProviderConfig(providerId),

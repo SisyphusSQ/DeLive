@@ -41,6 +41,13 @@ function response(raw: unknown): FileRecognitionResult | undefined {
       words: Array.isArray(u.words) ? u.words.flatMap(raw => { const w = span(raw)[0]; return w && w.startMs !== undefined && w.endMs !== undefined ? [{ text:w.text,startMs:w.startMs,endMs:w.endMs }] : [] }) : undefined }]
   }) }
 }
+export function needsPostMeetingStructureCheck(version: TranscriptVersion): boolean {
+  if (version.kind !== 'post-meeting') return false
+  if (!version.segments.length) return true
+  const names = new Map(version.speakers.map(s => [s.id, s]))
+  return !version.segments.every(s => s.speakerId && names.has(s.speakerId))
+}
+
 export function restoreFileStructure(version: TranscriptVersion, savedJobVersion?: TranscriptVersion): TranscriptVersion {
   if (version.kind !== 'post-meeting') return version
   const names = new Map(version.speakers.map(s => [s.id, s]))

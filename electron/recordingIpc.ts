@@ -26,7 +26,8 @@ export function registerRecordingIpc(ipc: IpcMain) {
     try { s.interruptAll() } catch (error) { console.error('[Recording] Failed to mark interruption', error) }
   })
   const handlers = {
-    begin: (id: string) => { if(fs.existsSync(path.join(app.getPath('userData'),'backups','pending-restore.json'))) throw new Error('请先完成恢复事务'); return getStores()[0].begin(id) },
+    begin: (id: string, options?: { importIncomplete?: boolean }) => { if(fs.existsSync(path.join(app.getPath('userData'),'backups','pending-restore.json'))) throw new Error('请先完成恢复事务'); return getStores()[0].begin(id, options) },
+    resume: (id: string) => { if(fs.existsSync(path.join(app.getPath('userData'),'backups','pending-restore.json'))) throw new Error('请先完成恢复事务'); return owner(id).resume(id) },
     append: (id: string, p: RecordingPacket) => owner(id).append(id, p),
     event: (id: string, e: { atMs: number; message: string; source?: SourceState }) => owner(id).event(id, e),
     finish: (id: string, interrupted?: boolean) => owner(id).finish(id, interrupted),
@@ -56,7 +57,7 @@ export function registerRecordingIpc(ipc: IpcMain) {
   for (const [name, handler] of Object.entries(handlers)) {
     ipc.handle('recording:' + name, (event, ...args) => {
       assertTrustedSender(event, 'recording:' + name)
-      if (name === 'begin' && !watched.has(event.sender.id)) {
+      if ((name === 'begin' || name === 'resume') && !watched.has(event.sender.id)) {
         const sender = event.sender
         const senderId = sender.id
         watched.add(senderId)

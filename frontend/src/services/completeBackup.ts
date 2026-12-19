@@ -65,10 +65,12 @@ export async function commitRestoreMetadata(data:BackupData,marker:RestoreMarker
 export async function restoreCompleteBackup(stage:PreparedRestore,mode:'merge'|'overwrite'):Promise<boolean>{
   if(busy)throw new Error('已有备份或恢复任务正在进行')
   busy=true;restoringBackup=true
+  sessionRepository.setWritesBlocked(true)
   window.dispatchEvent(new Event('backup-restore-state'))
   let token:string|undefined,committed=false
   const api=window.electronAPI!.completeBackup
   try{
+    await sessionRepository.waitForPendingWrites()
     for(const session of useSessionStore.getState().sessions)cancelAiTasks(session.id)
     const current=await backupSnapshot(),incoming=upgradeBackupData(JSON.parse(stage.metadataJson) as BackupData),plan=planRestore(current,incoming,mode)
     const detail=`${stage.legacy?'旧 JSON：仅文字，图片和原音不在备份内。':stage.includeAudio?'含图片和原音。':'含图片，主动排除原音。'}\n${mode==='merge'?`合并 ${plan.sessionIds.length} 个会话，同 ID 保留本地 ${plan.conflicts.length} 个`:`覆盖本地 ${current.sessions.length} 个会话，恢复为 ${incoming.sessions.length} 个`}；标签 ${plan.data.tags.length}，主题 ${plan.data.topics.length}。\n${plan.conflicts.length?'冲突会话：'+plan.conflicts.join('、')+'\n':''}继续前会保存完整本地回退包。`
@@ -91,7 +93,11 @@ export async function restoreCompleteBackup(stage:PreparedRestore,mode:'merge'|'
   }finally{
     busy=false
     // After a committed transaction, only restart recovery may expose the new data.
-    if(!committed){restoringBackup=Boolean(await api.pendingRestore());window.dispatchEvent(new Event('backup-restore-state'))}
+    if(!committed){
+      restoringBackup=Boolean(await api.pendingRestore())
+      sessionRepository.setWritesBlocked(restoringBackup)
+      window.dispatchEvent(new Event('backup-restore-state'))
+    }
   }
 }
 export async function localRollbacks():Promise<BackupArtifact[]>{return window.electronAPI!.completeBackup.rollbacks()}

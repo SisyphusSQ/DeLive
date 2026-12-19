@@ -7,6 +7,7 @@ import { isTrustedSender } from './ipcSecurity'
 import { registerUpgradeRoute } from './volcProxy'
 import {
   LibraryUnavailable,
+  RendererRequestTimeout,
   requestReviewExport,
   requestSessions,
   requestSessionDetail,
@@ -286,8 +287,8 @@ export async function handleMeetingRequest(req: IncomingMessage, res: ServerResp
 
     jsonResponse(res, 404, { error: 'Not found' })
   } catch (error) {
-    if (error instanceof LibraryUnavailable) {
-      jsonResponse(res, 503, { error: error.message })
+    if (error instanceof LibraryUnavailable || error instanceof RendererRequestTimeout) {
+      jsonResponse(res, 503, { error: 'Meeting library is unavailable' })
       return
     }
     console.error('[API] Request error:', error)

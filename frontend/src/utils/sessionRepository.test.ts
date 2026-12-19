@@ -190,4 +190,20 @@ describe('sessionRepository persistence strategy', () => {
     expect(sessionStorageMock.upsertSession).not.toHaveBeenCalled()
     expect(sessionStorageMock.upsertSessions).not.toHaveBeenCalled()
   })
+
+  it('upserts by session id in memory cache when addCompletedSession promotes an interrupted session', async () => {
+    const { sessionRepository } = await import('./sessionRepository')
+    sessionRepository.replaceAllSessions([
+      makeSession({ id: 'session-recover', status: 'interrupted', wasInterrupted: true, title: '旧中断' }),
+      makeSession({ id: 'session-other', status: 'completed', title: '其他会议' }),
+    ])
+
+    const updated = await sessionRepository.addCompletedSession(
+      makeSession({ id: 'session-recover', status: 'completed', wasInterrupted: false, title: '恢复后完成' }),
+    )
+
+    expect(updated.filter(s => s.id === 'session-recover')).toHaveLength(1)
+    expect(updated).toHaveLength(2)
+    expect(updated[0]).toMatchObject({ id: 'session-recover', status: 'completed', title: '恢复后完成' })
+  })
 })

@@ -50,6 +50,13 @@ export interface FileRecognitionResult {
   utterances: Array<{ text: string; startMs: number; endMs: number; speaker?: string; words?: Array<{ text: string; startMs: number; endMs: number }> }>
 }
 export type FileTaskStatus = 'preparing' | 'uploading' | 'submitting' | 'submission-unknown' | 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled'
+export interface FileTaskStartOptions {
+  source?: 'home' | 'file' | 'cli' | 'recording'
+  sourceFileName?: string
+  sourceFingerprint?: string
+  idempotencyKey?: string
+  aliasIdempotencyKeys?: string[]
+}
 export interface FileTask {
   id: string
   taskId: string
@@ -57,6 +64,7 @@ export interface FileTask {
   recordingId: string
   createdAt: number
   updatedAt: number
+  attemptStartedAt?: number
   status: FileTaskStatus
   durationMs: number
   sizeBytes: number
@@ -66,17 +74,44 @@ export interface FileTask {
   ssdVersion: '200' | '300'
   enableDdc: boolean
   reconcileBaseId?: string
+  source?: 'home' | 'file' | 'cli' | 'recording'
+  sourceFileName?: string
+  sourceFingerprint?: string
+  attempt?: number
+  idempotencyKey?: string
+  aliasIdempotencyKeys?: string[]
+  submitAttempted?: boolean
+  /** Transient runtime flag (not persisted): false when local original recording has been deleted. */
+  audioAvailable?: boolean
+  /** Transient runtime flag (not persisted): true only when current main process has an active worker/timer/cleanup for this task. */
+  runtimeActive?: boolean
   cleanup: 'none' | 'pending' | 'done' | 'failed'
   error?: { code: string; message: string }
   cleanupError?: string
   version?: TranscriptVersion
 }
+export interface ImportReservationResult {
+  existingTask?: FileTask
+  sessionId?: string
+}
+export interface PendingImportReservation {
+  idempotencyKey: string
+  sessionId: string
+}
 export interface FileTasksAPI {
   settings(): Promise<Omit<FileTaskConfig, 'accessKeyId' | 'secretAccessKey' | 'sessionToken'> & { configured: boolean }>
   configure(config: Partial<FileTaskConfig>): Promise<void>
   list(): Promise<FileTask[]>
-  start(sessionId: string, recordingId: string, credentials: { apiKey?: string; appKey?: string; accessKey?: string }, enableDdc?: boolean, reconcileBaseId?: string): Promise<FileTask>
+  listSummary?(limit?: number): Promise<{ tasks: FileTask[]; total: number }>
+  get?(id: string): Promise<FileTask | null>
+  findByIdempotencyKey?(key: string): Promise<FileTask | null>
+  findPendingReservation?(sourceFingerprint: string): Promise<PendingImportReservation | null>
+  reserveImport?(idempotencyKey: string, sourceFingerprint: string, proposedSessionId: string, aliasKey?: string, sessionPersisted?: boolean): Promise<ImportReservationResult>
+  releaseImportReservation?(idempotencyKey: string): Promise<void>
+  start(sessionId: string, recordingId: string, credentials: { apiKey?: string; appKey?: string; accessKey?: string }, enableDdc?: boolean, reconcileBaseId?: string, options?: FileTaskStartOptions): Promise<FileTask>
   query(id: string, credentials: { apiKey?: string; appKey?: string; accessKey?: string }): Promise<FileTask>
+  retry?(id: string, credentials: { apiKey?: string; appKey?: string; accessKey?: string }): Promise<FileTask>
   cleanup(id: string): Promise<FileTask>
   cancel(id: string): Promise<FileTask>
+  onChanged?(callback: (job: FileTask) => void): () => void
 }

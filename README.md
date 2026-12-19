@@ -71,7 +71,7 @@ https://github.com/user-attachments/assets/d363c237-e112-4f47-b72e-252aef45e6b4
 
 - **System-audio capture** — browser video, live streams, meetings, courses, podcasts, or any other playback source
 - **Four ASR providers** — Volcengine (cloud), local OpenAI-compatible, local FunASR / SenseVoice, and local whisper.cpp
-- **File transcription** — Volcengine is the default cloud service. The three local services are also available for file transcription.
+- **File transcription** — Upload existing recordings directly from the Recording Home page (click or drag-and-drop with preflight & billing confirmation), from the File page (Volcengine default cloud + three local services), or via the bundled `delive transcribe` CLI. See the [DeLive CLI guide](docs/api/cli.md).
 - **AI Review Desk** — transcript correction (Quick Fix / Review & Fix), structured briefings, multi-thread chat, Q&A, and mind maps
 - **Topics** — organize sessions into project-like containers
 - **Local-first** — sessions, tags, topics, and settings stored locally; optional S3/WebDAV cloud backup

@@ -1,9 +1,10 @@
-import { app, safeStorage, type IpcMain } from 'electron'
+import { app, safeStorage, type BrowserWindow, type IpcMain } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { assertTrustedSender } from '../ipcSecurity'
 import type { RecordingStore } from '../recordingStore'
-import type { FileTaskConfig } from '../../shared/fileTranscription'
+import type { FileTask, FileTaskConfig, FileTaskStartOptions } from '../../shared/fileTranscription'
+import { TranscribeError, wrapStructuredIpc } from '../../shared/transcribeContract'
 import type { VolcCredentials } from '../../shared/volcProtocol'
 import { FileTaskManager } from './taskManager'
 import { S3TemporaryAudioStore } from './s3TemporaryStore'
@@ -19,16 +20,31 @@ export function validateTaskConfig(config: FileTaskConfig) {
   if (!config.accessKeyId || !config.secretAccessKey) throw new Error('请填写对象存储访问凭据')
   if (!Number.isInteger(config.urlTtlSeconds) || config.urlTtlSeconds < 60 || config.urlTtlSeconds > 604800) throw new Error('签名访问期必须为 60–604800 秒')
 }
-export function registerFileTaskIpc(ipc: IpcMain, owner: (id: string) => RecordingStore) {
+export function registerFileTaskIpc(ipc: IpcMain, owner: (id: string) => RecordingStore, getMainWindow?: () => BrowserWindow | null) {
   let manager: FileTaskManager | undefined
   const configPath = () => path.join(app.getPath('userData'), 'file-transcription-config.enc')
   const readConfig = (): FileTaskConfig => {
-    if (!fs.existsSync(configPath())) throw new Error('请先配置会后转写的私有对象存储')
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全存储不可用，无法读取对象存储凭据')
-    return JSON.parse(safeStorage.decryptString(fs.readFileSync(configPath())))
+    if (!fs.existsSync(configPath())) throw new TranscribeError('MISSING_STORAGE_CONFIG', '请先配置会后转写的私有对象存储')
+    if (!safeStorage.isEncryptionAvailable()) throw new TranscribeError('MISSING_STORAGE_CONFIG', '系统安全存储不可用，无法读取对象存储凭据')
+    try {
+      return JSON.parse(safeStorage.decryptString(fs.readFileSync(configPath())))
+    } catch {
+      throw new TranscribeError('MISSING_STORAGE_CONFIG', '私有对象存储配置损坏或无法解密，请重新保存存储设置')
+    }
+  }
+  const notifyChanged = (job: FileTask) => {
+    const win = getMainWindow?.()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('file-tasks:changed', job)
+    }
   }
   const getManager = () => manager ??= new FileTaskManager(path.join(app.getPath('userData'), 'file-transcription-jobs'),
-    owner, readConfig, config => new S3TemporaryAudioStore(config), new VolcFileService())
+    owner, readConfig, config => new S3TemporaryAudioStore(config), new VolcFileService(), notifyChanged)
+  const assertNotRestoringBackup = () => {
+    if (fs.existsSync(path.join(app.getPath('userData'), 'backups', 'pending-restore.json'))) {
+      throw new TranscribeError('LIBRARY_UNAVAILABLE', '正在恢复备份事务，暂时无法发起或重试转写任务')
+    }
+  }
   const handlers = {
     settings: () => {
       const config = fs.existsSync(configPath()) ? readConfig() : defaults
@@ -49,14 +65,29 @@ export function registerFileTaskIpc(ipc: IpcMain, owner: (id: string) => Recordi
       fs.renameSync(file + '.tmp', file)
     },
     list: () => getManager().list(),
-    start: (sessionId: string, recordingId: string, credentials: VolcCredentials, enableDdc?: boolean, reconcileBaseId?: string) => getManager().start(sessionId, recordingId, credentials, enableDdc, reconcileBaseId),
+    listSummary: (limit?: number) => getManager().listSummary(limit),
+    get: (id: string) => getManager().getById(id),
+    findByIdempotencyKey: (key: string) => getManager().findByIdempotencyKey(key),
+    findPendingReservation: (sourceFingerprint: string) => getManager().findPendingReservation(sourceFingerprint),
+    reserveImport: (idempotencyKey: string, sourceFingerprint: string, proposedSessionId: string, aliasKey?: string, sessionPersisted?: boolean) =>
+      getManager().reserveImport(idempotencyKey, sourceFingerprint, proposedSessionId, aliasKey, sessionPersisted),
+    releaseImportReservation: (idempotencyKey: string) =>
+      getManager().releaseImportReservation(idempotencyKey),
+    start: (sessionId: string, recordingId: string, credentials: VolcCredentials, enableDdc?: boolean, reconcileBaseId?: string, options?: FileTaskStartOptions) => {
+      assertNotRestoringBackup()
+      return getManager().start(sessionId, recordingId, credentials, enableDdc, reconcileBaseId, options)
+    },
     query: (id: string, credentials: VolcCredentials) => getManager().query(id, credentials),
+    retry: (id: string, credentials: VolcCredentials) => {
+      assertNotRestoringBackup()
+      return getManager().retry(id, credentials)
+    },
     cleanup: (id: string) => getManager().cleanup(id),
     cancel: (id: string) => getManager().cancel(id),
   }
   for (const [name, handler] of Object.entries(handlers)) ipc.handle('file-tasks:' + name, (event, ...args) => {
     assertTrustedSender(event, 'file-tasks:' + name)
-    return (handler as (...args: never[]) => unknown)(...args as never[])
+    return wrapStructuredIpc(() => (handler as (...args: never[]) => unknown)(...args as never[]))
   })
   app.on('before-quit', () => manager?.dispose())
 }

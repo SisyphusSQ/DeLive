@@ -1,4 +1,7 @@
 import type { ASRVendor } from './asr/common'
+import { ACCEPTED_AUDIO_EXTENSIONS } from '../../../shared/transcribeContract'
+
+export { ACCEPTED_AUDIO_EXTENSIONS }
 
 export type FileTranscriptionJobStatus =
   | 'queued'
@@ -28,11 +31,6 @@ export interface FileTranscriptionConfig {
   provider: ASRVendor
   languageHints?: string[]
 }
-
-export const ACCEPTED_AUDIO_EXTENSIONS = [
-  '.mp3', '.wav', '.m4a', '.flac', '.ogg', '.webm', '.opus',
-  '.mp4', '.mpeg', '.mpga', '.aac', '.wma',
-] as const
 
 export const ACCEPTED_AUDIO_MIME_TYPES = [
   'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav',

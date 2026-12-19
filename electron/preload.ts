@@ -8,6 +8,17 @@ import type {
   SessionSummary,
 } from '../shared/electronApi'
 
+async function invokeStructured<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const result = await ipcRenderer.invoke(channel, ...args)
+  if (result && typeof result === 'object' && '__deliveOk' in result) {
+    if (result.__deliveOk) return result.value as T
+    // Throw the plain structured TranscribeErrorDetail object so Electron's contextBridge
+    // preserves code/remediation/retryable/httpStatus intact across context isolation.
+    throw result.error
+  }
+  return result as T
+}
+
 const electronAPI: ElectronAPI = {
   sessionImages: {
     cleanupUnreferenced: references => ipcRenderer.invoke('session-images:cleanup', references),
@@ -27,16 +38,31 @@ const electronAPI: ElectronAPI = {
     },
   },
   fileTasks: {
-    settings: () => ipcRenderer.invoke('file-tasks:settings'),
-    configure: config => ipcRenderer.invoke('file-tasks:configure', config),
-    list: () => ipcRenderer.invoke('file-tasks:list'),
-    start: (sessionId, recordingId, credentials, enableDdc, reconcileBaseId) => ipcRenderer.invoke('file-tasks:start', sessionId, recordingId, credentials, enableDdc, reconcileBaseId),
-    query: (id, credentials) => ipcRenderer.invoke('file-tasks:query', id, credentials),
-    cleanup: id => ipcRenderer.invoke('file-tasks:cleanup', id),
-    cancel: id => ipcRenderer.invoke('file-tasks:cancel', id),
+    settings: () => invokeStructured('file-tasks:settings'),
+    configure: config => invokeStructured('file-tasks:configure', config),
+    list: () => invokeStructured('file-tasks:list'),
+    listSummary: limit => invokeStructured('file-tasks:listSummary', limit),
+    get: id => invokeStructured('file-tasks:get', id),
+    findByIdempotencyKey: key => invokeStructured('file-tasks:findByIdempotencyKey', key),
+    findPendingReservation: sourceFingerprint => invokeStructured('file-tasks:findPendingReservation', sourceFingerprint),
+    reserveImport: (idempotencyKey, sourceFingerprint, proposedSessionId, aliasKey, sessionPersisted) =>
+      invokeStructured('file-tasks:reserveImport', idempotencyKey, sourceFingerprint, proposedSessionId, aliasKey, sessionPersisted),
+    releaseImportReservation: idempotencyKey =>
+      invokeStructured('file-tasks:releaseImportReservation', idempotencyKey),
+    start: (sessionId, recordingId, credentials, enableDdc, reconcileBaseId, options) => invokeStructured('file-tasks:start', sessionId, recordingId, credentials, enableDdc, reconcileBaseId, options),
+    query: (id, credentials) => invokeStructured('file-tasks:query', id, credentials),
+    retry: (id, credentials) => invokeStructured('file-tasks:retry', id, credentials),
+    cleanup: id => invokeStructured('file-tasks:cleanup', id),
+    cancel: id => invokeStructured('file-tasks:cancel', id),
+    onChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, job: import('../shared/fileTranscription').FileTask) => callback(job)
+      ipcRenderer.on('file-tasks:changed', listener)
+      return () => ipcRenderer.removeListener('file-tasks:changed', listener)
+    },
   },
   recording: {
-    begin: id => ipcRenderer.invoke('recording:begin', id),
+    begin: (id, options) => ipcRenderer.invoke('recording:begin', id, options),
+    resume: id => ipcRenderer.invoke('recording:resume', id),
     append: (id, packet) => ipcRenderer.invoke('recording:append', id, packet),
     event: (id, event) => ipcRenderer.invoke('recording:event', id, event),
     finish: (id, interrupted) => ipcRenderer.invoke('recording:finish', id, interrupted),
@@ -128,6 +154,9 @@ const electronAPI: ElectronAPI = {
     return () => ipcRenderer.removeListener('toggle-recording', listener)
   },
 
+  apiNotifyResponderReady: (ready: boolean) => {
+    ipcRenderer.send('api-responder-ready', ready)
+  },
   apiNotifySessionStart: (sessionId: string) => {
     ipcRenderer.send('api-notify-session-start', sessionId)
   },
@@ -189,6 +218,32 @@ const electronAPI: ElectronAPI = {
   apiRespondRecordingStatus: (requestId: number, status: ApiRecordingStatus) => {
     ipcRenderer.send('api-respond-recording-status', requestId, status)
   },
+
+  cliReadImport: (token: string) => invokeStructured('cli-transcribe:read-import', token),
+  onCliTranscribeSubmit: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number, payload: import('../shared/electronApi').CliTranscribeSubmitRequest) => callback(requestId, payload)
+    ipcRenderer.on('cli-transcribe-submit', listener)
+    return () => ipcRenderer.removeListener('cli-transcribe-submit', listener)
+  },
+  cliRespondTranscribeSubmit: (requestId, result) => ipcRenderer.send('cli-respond-transcribe-submit', requestId, result),
+  onCliTranscribeList: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number, limit?: number) => callback(requestId, limit)
+    ipcRenderer.on('cli-transcribe-list', listener)
+    return () => ipcRenderer.removeListener('cli-transcribe-list', listener)
+  },
+  cliRespondTranscribeList: (requestId, result) => ipcRenderer.send('cli-respond-transcribe-list', requestId, result),
+  onCliTranscribeStatus: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number, taskId: string) => callback(requestId, taskId)
+    ipcRenderer.on('cli-transcribe-status', listener)
+    return () => ipcRenderer.removeListener('cli-transcribe-status', listener)
+  },
+  cliRespondTranscribeStatus: (requestId, result) => ipcRenderer.send('cli-respond-transcribe-status', requestId, result),
+  onCliTranscribeRetry: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number, taskId: string) => callback(requestId, taskId)
+    ipcRenderer.on('cli-transcribe-retry', listener)
+    return () => ipcRenderer.removeListener('cli-transcribe-retry', listener)
+  },
+  cliRespondTranscribeRetry: (requestId, result) => ipcRenderer.send('cli-respond-transcribe-retry', requestId, result),
 
   apiUpdateOpenApiConfig: (config: { enabled: boolean; token: string }) => {
     ipcRenderer.send('api-update-open-api-config', config)

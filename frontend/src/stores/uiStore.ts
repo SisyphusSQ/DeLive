@@ -78,6 +78,8 @@ export interface UIState {
   reviewTab: ReviewTab
   fileSessionId: string | null
   fileSource: 'recording' | 'import'
+  focusedFileTaskId: string | null
+  fileForceVolcOnce: boolean
   pendingAudioFiles: File[]
   importingAudio: boolean
   audioImportError: string
@@ -89,6 +91,7 @@ export interface UIState {
   openSettings: (section: SettingsSection, providerId?: string) => void
   returnFromSettings: (saved?: boolean) => void
   setView: (view: WorkspaceView, reviewSessionId?: string | null) => void
+  openFileTask: (taskId?: string | null) => void
   openReview: (sessionId: string, versionId?: string) => void
   openTopicReview: (sessionId: string, topicId: string) => void
 
@@ -143,6 +146,8 @@ export const useUIStore = create<UIState>((set, get) => ({
   reviewTab: 'transcript',
   fileSessionId: null,
   fileSource: 'recording',
+  focusedFileTaskId: null,
+  fileForceVolcOnce: false,
   pendingAudioFiles: [],
   importingAudio: false,
   audioImportError: '',
@@ -168,8 +173,11 @@ export const useUIStore = create<UIState>((set, get) => ({
   },
   setView: (view, reviewSessionId = null) => {
     if (view === 'settings') { get().openSettings('provider'); return }
-    leaveSettings(get().currentView, () => set({ currentView: view, reviewSessionId, reviewOriginTopicId: null, reviewVersionId: null, reviewTab: 'transcript', settingsOrigin: null, settingsReturnFocus: undefined }))
+    leaveSettings(get().currentView, () => set({ currentView: view, reviewSessionId, reviewOriginTopicId: null, reviewVersionId: null, reviewTab: 'transcript', settingsOrigin: null, settingsReturnFocus: undefined, focusedFileTaskId: view === 'file' ? get().focusedFileTaskId : null, fileForceVolcOnce: view === 'file' ? get().fileForceVolcOnce : false }))
   },
+  openFileTask: (taskId = null) => leaveSettings(get().currentView, () => set({
+    currentView: 'file', focusedFileTaskId: taskId, fileForceVolcOnce: true, settingsOrigin: null, settingsReturnFocus: undefined,
+  })),
   openReview: (sessionId, versionId) => leaveSettings(get().currentView, () => set({
     currentView: 'review', reviewSessionId: sessionId, reviewVersionId: versionId ?? null, reviewTab: 'transcript', settingsOrigin: null, settingsReturnFocus: undefined,
   })),

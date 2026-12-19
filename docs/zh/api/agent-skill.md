@@ -8,7 +8,7 @@ Agent Skill 是一个 `SKILL.md` 文件，描述工具的能力、配置要求�
 
 ## 工作流模式
 
-Skill 定义了五种推荐工作流模式：
+Skill 定义了六种推荐工作流模式：
 
 ### 模式 1：会议摘要 → 邮件草稿
 
@@ -35,7 +35,15 @@ Skill 定义了五种推荐工作流模式：
 2. 获取每个匹配的摘要
 3. 综合生成跨会话报告
 
-### 模式 5：实时监控
+### 模式 5：上传存量录音并自动转写
+
+当用户已有手机录音或合并好的 M4A 文件时（需在桌面端配置好火山凭据与私有对象存储，提交可能产生计费）：
+
+1. `delive transcribe submit "会议录音.m4a" --idempotency-key "meeting-001"`
+2. `delive transcribe status TASK_ID`（直到 `stage` 为 `completed` 且 `saved` 为 `true`；若遇可重试失败执行 `delive transcribe retry TASK_ID`）
+3. `delive meetings transcript SESSION_ID` 或 `delive meetings export SESSION_ID --format md --purpose proofreading`
+
+### 模式 6：实时监控
 
 连接 WebSocket 进行实时转录访问：
 
