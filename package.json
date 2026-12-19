@@ -1,6 +1,6 @@
 {
   "name": "delive-sq",
-  "version": "2.3.0-sq.9",
+  "version": "2.3.0-sq.10",
   "description": "DeLive",
   "private": true,
   "main": "dist-electron/electron/main.js",

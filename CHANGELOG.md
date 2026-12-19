@@ -13,6 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.0-sq.10] - 2026-12-20
+
+### 主页与 CLI 上传已有录音转写（TOO-803）
+
+- 桌面录制主页在「开始录制」旁新增「上传录音转写」入口，支持点击选文件或拖入已有录音（如手机录音或合并后的 M4A），先展示文件名、时长、服务与上传计费提示，确认后再上传；主页同步展示活跃、失败与近期完成任务，支持复制任务 ID、跳转文件页同一任务、按修复建议重试及完成后直接打开对应会议回顾。
+- 内置 CLI 新增 `delive transcribe submit <文件路径>`、`delive transcribe status <任务ID>`、`delive transcribe retry <任务ID>` 与 `delive transcribe list` 子命令，沿用同用户私有通道与桌面端共用服务配置、文件限制、幂等预留、未知提交查询优先与原音/稿件关联；外部开放 API 保持只读隔离。
+- 文件页导入同步接入中断预留与恢复、轻量任务摘要刷新及重启后暂停任务轮询收敛；同步更新中英文 CLI 文档、Agent Skill 文档与 Storybook 主页预览。
+
+### 发行与验收
+
+- 开发及 11 轮独立交叉评审阶段，Go CLI 测试（13 项，1 项因 APFS 不支持非 UTF-8 文件名跳过）、前端 67 个测试文件 / 538 项测试、ESLint、前后端与 Storybook 构建、Storybook 交互测试及隔离 Electron E2E 均已通过；本次发版收尾按约定未重复执行测试。
+- GitHub 预发布提供版本说明与对应源码。macOS Apple Silicon 的 DMG 和 ZIP 在本机保留，采用 Developer ID 签名，未经 Apple 公证。真实火山标准文件转写 2.0 与真实私有 S3 联调在实机升级后独立核验。
+
+---
+
 ## [2.3.0-sq.9] - 2026-11-24
 
 ### 命令行导出会议
