@@ -1,4 +1,5 @@
 import { startCliServer } from './cliServer'
+import { registerCliFileImportIpc } from './cliFileImport'
 import { registerFileTaskIpc } from './fileTranscription/fileTaskIpc'
 import { app, BrowserWindow, dialog, ipcMain, session, Tray, globalShortcut } from 'electron'
 import { registerRecordingIpc } from './recordingIpc'
@@ -212,7 +213,8 @@ registerDiagnosticsIpc({
 })
 
 const recordingStorage = registerRecordingIpc(ipcMain)
-registerFileTaskIpc(ipcMain, recordingStorage.owner)
+registerFileTaskIpc(ipcMain, recordingStorage.owner, () => mainWindow)
+registerCliFileImportIpc(ipcMain)
 registerSafeStorageIpc(ipcMain)
 registerCloudBackupIpc(ipcMain, recordingStorage)
 

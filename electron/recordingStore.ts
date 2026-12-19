@@ -36,13 +36,52 @@ export class RecordingStore {
   settings(): RecordingSettings & { bytes: number } {
     return { directory: this.directory, quotaBytes: this.quotaBytes, retention: 'manual', bytes: this.list().reduce((n, x) => n + x.bytes, 0) }
   }
-  begin(id: string): RecordingManifest {
+  begin(id: string, options?: { importIncomplete?: boolean }): RecordingManifest {
     const folder = this.folder(id)
-    fs.mkdirSync(folder, { mode: 0o700 }) // Never overwrite an existing recording.
-    const m: RecordingManifest = { schemaVersion: 1, sessionId: id, createdAt: Date.now(), status: 'recording', durationMs: 0, bytes: 0, blocks: [], sources: [], events: [] }
+    if (fs.existsSync(folder)) {
+      // Allow recovering ONLY an uninitialized leftover directory with no index.json and no committed block dirs.
+      const indexExists = fs.existsSync(path.join(folder, 'index.json'))
+      const entries = fs.readdirSync(folder)
+      const hasBlocks = entries.some(name => /^\d+$/.test(name))
+      if (indexExists || hasBlocks) {
+        throw new Error('Recording already exists')
+      }
+      for (const name of entries) {
+        if (name === 'index.json.tmp') fs.rmSync(path.join(folder, name), { force: true })
+      }
+    } else {
+      fs.mkdirSync(folder, { mode: 0o700 }) // Never overwrite an existing recording.
+    }
+    const m: RecordingManifest = {
+      schemaVersion: 1,
+      sessionId: id,
+      createdAt: Date.now(),
+      status: 'recording',
+      durationMs: 0,
+      bytes: 0,
+      ...(options?.importIncomplete ? { importIncomplete: true } : {}),
+      blocks: [],
+      sources: [],
+      events: [],
+    }
     durableJson(path.join(folder, 'index.json'), m)
     this.active.set(id, m)
     return m
+  }
+  resume(id: string): RecordingManifest {
+    if (this.active.has(id)) throw new Error('Recording is already active')
+    const m = this.read(id)
+    if (m.status !== 'interrupted') throw new Error('Only interrupted recordings can be resumed')
+    const folder = this.folder(id)
+    const pendingDir = path.join(folder, 'pending')
+    if (fs.existsSync(pendingDir) && fs.lstatSync(pendingDir).isDirectory()) {
+      // Remove only uncommitted staging directory left behind by a crashed process; committed numeric blocks stay intact.
+      fs.rmSync(pendingDir, { recursive: true, force: true })
+    }
+    m.status = 'recording'
+    durableJson(path.join(folder, 'index.json'), { ...m, blocks: [] })
+    this.active.set(id, m)
+    return structuredClone(m)
   }
   append(id: string, packet: RecordingPacket): AudioBlock {
     const m = this.active.get(id)
@@ -94,11 +133,22 @@ export class RecordingStore {
     const active = this.active.get(id)
     if (active) return structuredClone(active)
     const folder = this.folder(id)
-    const m: RecordingManifest = JSON.parse(fs.readFileSync(path.join(folder, 'index.json'), 'utf8'))
+    let m: RecordingManifest
+    try {
+      m = JSON.parse(fs.readFileSync(path.join(folder, 'index.json'), 'utf8'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw error
+      throw new Error('本地原音索引损坏或无法读取')
+    }
     if (m.schemaVersion !== 1 || m.sessionId !== id) throw new Error('Unsupported audio index')
+    const expectedStatus = m.status
+    const expectedBytes = m.bytes
+    const expectedDurationMs = m.durationMs
+    const expectedBlockCount = m.blockCount
     m.blocks = fs.readdirSync(folder).filter(x => /^\d+$/.test(x)).map(x => {
       if (!fs.lstatSync(path.join(folder, x)).isDirectory()) throw new Error('Invalid block directory')
       const block: AudioBlock = JSON.parse(fs.readFileSync(path.join(folder, x, 'block.json'), 'utf8'))
+      if (String(block.index) !== x) throw new Error('音频分片索引无效')
       for (const track of block.tracks) {
         if (!TRACKS.includes(track)) throw new Error('Invalid audio track')
         const stat = fs.lstatSync(path.join(folder, x, track + '.wav'))
@@ -106,12 +156,23 @@ export class RecordingStore {
       }
       return block
     }).sort((a, b) => a.index - b.index)
+    // Committed block indices are always sequential (0..N-1), even when capture timeline has silent gaps.
+    for (let i = 0; i < m.blocks.length; i++) {
+      if (m.blocks[i].index !== i) throw new Error('音频分片缺失或损坏')
+    }
     m.bytes = m.blocks.reduce((n, b) => n + b.bytes, 0)
     m.durationMs = Math.max(0, ...m.blocks.map(b => b.startMs + b.frames / b.sampleRate * 1000))
+    if (expectedStatus === 'completed') {
+      if ((typeof expectedBlockCount === 'number' && m.blocks.length !== expectedBlockCount)
+        || (expectedBytes > 0 && m.bytes !== expectedBytes)
+        || (expectedDurationMs > 0 && Math.abs(m.durationMs - expectedDurationMs) > 1)) {
+        throw new Error('音频分片缺失或损坏')
+      }
+    }
     if (m.status === 'recording') {
       m.status = 'interrupted'
       m.events.push({ atMs: m.durationMs, message: '进程中断：已恢复完整分片，末尾未提交音频不可恢复' })
-      durableJson(path.join(folder, 'index.json'), { ...m, blocks: [] })
+      durableJson(path.join(folder, 'index.json'), { ...m, blockCount: m.blocks.length, blocks: [] })
     }
     return m
   }
@@ -119,6 +180,8 @@ export class RecordingStore {
     const m = this.active.get(id)
     if (!m) return this.read(id)
     m.status = interrupted ? 'interrupted' : 'completed'
+    m.blockCount = m.blocks.length
+    if (!interrupted) delete m.importIncomplete
     durableJson(path.join(this.folder(id), 'index.json'), { ...m, blocks: [] })
     this.active.delete(id)
     return structuredClone(m)

@@ -2,7 +2,7 @@ import { loadReviewDrafts, useReviewDraftStore } from './stores/reviewDraftStore
 import { recoverBackupRestore, restoringBackup } from './services/completeBackup'
 import { startAutoBackup } from './services/autoBackup'
 import { flushImageRemovals } from './services/imageCleanup'
-import { refreshFileTasks } from './stores/fileTaskStore'
+import { refreshFileTasks, shouldPollFileTasks, subscribeFileTaskChanges, useFileTaskStore } from './stores/fileTaskStore'
 import { useState, useEffect, useCallback } from 'react'
 import { AlertTriangle, ArrowLeft, Search } from 'lucide-react'
 import './workspace.css'
@@ -141,8 +141,16 @@ function App() {
   useEffect(()=>{if(isInitialized)return startAutoBackup(handleError)},[isInitialized,handleError])
   useEffect(()=>{
     if (!isInitialized || restoreBusy) return
-    const timer = setInterval(()=>void refreshFileTasks(), 2000)
-    return ()=>clearInterval(timer)
+    const unsubscribe = subscribeFileTaskChanges()
+    const timer = setInterval(() => {
+      const { jobs, ingestionErrors } = useFileTaskStore.getState()
+      const sessions = useSessionStore.getState().sessions
+      const drafts = useReviewDraftStore.getState().drafts
+      if (shouldPollFileTasks(jobs, sessions, ingestionErrors, drafts)) {
+        void refreshFileTasks()
+      }
+    }, 2000)
+    return ()=>{ unsubscribe(); clearInterval(timer) }
   },[isInitialized,restoreBusy])
 
   // 版本更新后自动弹出 What's New

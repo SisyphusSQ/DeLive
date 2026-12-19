@@ -3,6 +3,7 @@ import { Select } from './ui/Select'
 import { useEffect, useState } from 'react'
 import { useRecordingStore } from '../stores/recordingStore'
 import { useSessionStore } from '../stores/sessionStore'
+import { refreshFileTasks } from '../stores/fileTaskStore'
 import type { RecordingManifest, RecordingSettings } from '../../../shared/recording'
 
 export function RecordingStorage() {
@@ -37,7 +38,7 @@ export function RecordingStorage() {
   }
   async function remove(id: string) {
     if (!await confirm('永久删除这条录音的本地原音？文字会话保留，此操作无法撤销。')) return
-    try { await window.electronAPI!.recording.remove(id); await refresh() }
+    try { await window.electronAPI!.recording.remove(id); await refresh(); void refreshFileTasks() }
     catch (e) { setError((e as Error).message) }
   }
   return <section className="recording-sources rounded-xl border border-border p-4 space-y-3 text-sm" aria-label="录音来源与原音存储">

@@ -29,11 +29,19 @@ export function FileTranscriptionView() {
     [availableProviders],
   )
 
+  const fileForceVolcOnce = useUIStore(state => state.fileForceVolcOnce)
   const [selectedProviderId, setSelectedProviderId] = useState<string>(() => {
+    if (useUIStore.getState().fileForceVolcOnce) return 'volc'
     const saved = localStorage.getItem('delive_file_provider')
     if (fileProviders.some(p=>p.id===saved)) return saved!
     return DEFAULT_ASR_VENDOR
   })
+  useEffect(() => {
+    if (!fileForceVolcOnce) return
+    // Temporarily show Volc file task list when navigating from Home without overwriting user's saved local provider preference.
+    setSelectedProviderId('volc')
+    useUIStore.setState({ fileForceVolcOnce: false })
+  }, [fileForceVolcOnce])
   const nativeError = useUIStore(state => state.audioImportError)
   const importing = useUIStore(state => state.importingAudio)
   const [confirmFiles, setConfirmFiles] = useState<File[]>([])

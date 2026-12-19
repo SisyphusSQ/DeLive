@@ -118,10 +118,10 @@ function WorkspaceCanvas({ initialView = 'live', initialCapture = 'ready', initi
     if (view === 'settings' && leaveSettings.current) leaveSettings.current(() => changeView(next))
     else changeView(next)
   }
-  const openSettings = (next: SettingsSection, from: WorkspaceView) => {
+  const openSettings = (next: SettingsSection, from: WorkspaceView, preferredEngine?: Engine) => {
     setSettingsSource({ view: from, trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null })
     setSection(next)
-    setSettingsEngine(from === 'file' ? fileEngine : from === 'review' ? engines[0] : engine)
+    setSettingsEngine(preferredEngine ?? (from === 'file' ? fileEngine : from === 'review' ? engines[0] : engine))
     ui.setView('settings')
   }
   const taskSourceDeleted = deletedSources.includes(taskSource)
@@ -241,7 +241,7 @@ function WorkspaceCanvas({ initialView = 'live', initialCapture = 'ready', initi
         </header>
         <div className="workspace-pages" ref={pages}>
           {baseline ? <WorkspaceBaseline view={view} /> : <>
-            <section className="workspace-page" hidden={view !== 'live'} aria-label="录制工作台"><WorkspaceRecording capture={capture} setCapture={setCapture} engine={engine} setEngine={setEngine} localOnly={localOnly} setLocalOnly={setLocalOnly} ready={!!configuration[engine]} onConfigure={() => openSettings('provider', 'live')} onStart={startRecording} onReview={() => openReview('meeting', {})} onRemoveAudio={() => { setAudioAvailable(false); setSourceSelected(false) }} onInsertImage={seconds => setImages(previous => [...(previous ?? []), { id: (previous?.length ?? 0) + 1, caption: '录制截图', seconds }])} /></section>
+            <section className="workspace-page" hidden={view !== 'live'} aria-label="录制工作台"><WorkspaceRecording capture={capture} setCapture={setCapture} engine={engine} setEngine={setEngine} localOnly={localOnly} setLocalOnly={setLocalOnly} ready={!!configuration[engine]} volcReady={!!configuration[engines[0]]} storageReady={!!configuration.storage} uploadTask={taskSource === 'import' ? task : 'ready'} onUploadSubmit={() => submit('import')} onOpenFiles={() => navigate('file')} onConfigure={() => openSettings('provider', 'live')} onConfigureVolc={() => openSettings('provider', 'live', engines[0])} onConfigureStorage={() => openSettings('storage', 'live')} onStart={startRecording} onReview={() => openReview(taskSource === 'import' ? 'import' : 'meeting', {})} onRemoveAudio={() => { setAudioAvailable(false); setSourceSelected(false) }} onInsertImage={seconds => setImages(previous => [...(previous ?? []), { id: (previous?.length ?? 0) + 1, caption: '录制截图', seconds }])} /></section>
             <section className="workspace-page" hidden={view !== 'file'} aria-label="文件工作台"><WorkspaceFiles engine={fileEngine} setEngine={setFileEngine} source={source} setSource={setSource} sourceSelected={sourceSelected} setSourceSelected={setSourceSelected} configuration={configuration} task={task} taskSource={sourceNames[taskSource]} taskSourceDeleted={taskSourceDeleted} recordingAvailable={audioAvailable && sessions.some(session => session.id === meeting.id) && !deletedSources.includes('meeting')} setTask={updateTask} onSubmit={() => submit(source === 'import' ? 'import' : 'meeting')} onConfigure={next => openSettings(next, 'file')} onReview={() => openReview(taskSource, { versionId: taskSource === 'import' || reviewFileOnly ? post.id : corrected.id })} onCorrect={() => openReview('meeting', { versionId: corrected.id })} onLocalStart={() => startImport('local')} onLocalResult={() => openReview('local', { versionId: post.id })} localResultAvailable={!deletedSources.includes('local')} hasResult={hasResult} recordingOnly={reviewFileOnly} taskFileOnly={taskSource === 'import' || reviewFileOnly} /></section>
             <section className="workspace-page" hidden={view !== 'settings'} aria-label="设置工作台"><WorkspaceSettings section={section} setSection={setSection} engine={settingsEngine} setEngine={setSettingsEngine} configuration={configuration} onSave={(key, ready = true) => {
               setConfiguration(previous => ({ ...previous, [key]: ready }))

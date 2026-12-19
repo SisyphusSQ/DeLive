@@ -23,6 +23,8 @@ export interface RecordingManifest {
   status: 'recording' | 'completed' | 'interrupted'
   durationMs: number
   bytes: number
+  blockCount?: number
+  importIncomplete?: boolean
   blocks: AudioBlock[]
   sources: SourceState[]
   events: Array<{ atMs: number; message: string }>
@@ -38,7 +40,8 @@ export interface RecordingPacket {
   tracks: Partial<Record<AudioTrack, ArrayBuffer>>
 }
 export interface RecordingAPI {
-  begin(sessionId: string): Promise<RecordingManifest>
+  begin(sessionId: string, options?: { importIncomplete?: boolean }): Promise<RecordingManifest>
+  resume?(sessionId: string): Promise<RecordingManifest>
   append(sessionId: string, packet: RecordingPacket): Promise<AudioBlock>
   event(sessionId: string, event: { atMs: number; message: string; source?: SourceState }): Promise<void>
   finish(sessionId: string, interrupted?: boolean): Promise<RecordingManifest>

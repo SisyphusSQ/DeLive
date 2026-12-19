@@ -8,7 +8,7 @@ export interface PendingRequests {
    * Starts a request of the given kind; resolves with the reply, or with
    * `fallback` after the timeout.
    */
-  create<T>(kind: string, fallback: T): { id: number; promise: Promise<T> }
+  create<T>(kind: string, fallback: T, overrideTimeoutMs?: number): { id: number; promise: Promise<T> }
   /**
    * Delivers a reply. Unknown or already-settled ids, and replies of a
    * different kind than the request, are ignored.
@@ -22,13 +22,13 @@ export function createPendingRequests(timeoutMs: number): PendingRequests {
   const pending = new Map<number, { kind: string; resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout> }>()
 
   return {
-    create<T>(kind: string, fallback: T) {
+    create<T>(kind: string, fallback: T, overrideTimeoutMs?: number) {
       const id = nextId++
       const promise = new Promise<T>((resolve) => {
         const timer = setTimeout(() => {
           pending.delete(id)
           resolve(fallback)
-        }, timeoutMs)
+        }, overrideTimeoutMs ?? timeoutMs)
         pending.set(id, { kind, resolve: resolve as (value: unknown) => void, timer })
       })
       return { id, promise }

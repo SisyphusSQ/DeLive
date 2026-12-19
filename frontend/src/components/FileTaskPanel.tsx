@@ -12,8 +12,12 @@ export function FileTaskPanel({ children }: { children: (ready: boolean) => Reac
   const {jobs,error,ingestionErrors}=useFileTaskStore(), sessions=useSessionStore(s=>s.sessions)
   const credentialIssue = useSettingsStore(getVolcCredentialIssue)
   const [configured,setConfigured]=useState<boolean>(),[configError,setConfigError]=useState('')
+  const focusedFileTaskId = useUIStore(state => state.focusedFileTaskId)
   const source = useUIStore(state => state.fileSource)
   const [filter,setFilter]=useState('all')
+  useEffect(() => {
+    if (focusedFileTaskId) setFilter('all')
+  }, [focusedFileTaskId])
   const filteredJobs = jobs.filter(job => {
     if (filter === 'active') return taskActive(job.status)
     if (filter === 'completed') return job.status === 'completed'
@@ -54,7 +58,7 @@ export function FileTaskPanel({ children }: { children: (ready: boolean) => Reac
       </div>
       {!jobs.length&&<p className="py-6 text-sm text-muted-foreground">暂无任务，选择上方音频来源开始。</p>}
       {jobs.length > 0 && !filteredJobs.length && <p className="py-4 text-sm text-muted-foreground">此筛选下没有任务。</p>}
-      {filteredJobs.map(job => <FileTaskRow key={job.id} job={job} />)}
+      {filteredJobs.map(job => <FileTaskRow key={job.id} job={job} highlighted={focusedFileTaskId === job.id} />)}
     </div>
   </section>
 }

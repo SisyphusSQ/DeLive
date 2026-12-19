@@ -194,6 +194,34 @@ export interface ApiTagData {
   color: string
 }
 
+// ─── Private CLI Transcribe types (never exposed on public Open API) ───
+
+export interface CliTranscribeSubmitRequest {
+  importToken: string
+  fileName: string
+  sizeBytes: number
+  contentSha256: string
+  title?: string
+  idempotencyKey?: string
+  idempotencyKeyAuto?: boolean
+}
+
+export interface CliImportPayload {
+  fileName: string
+  sizeBytes: number
+  contentSha256: string
+  bytes: Uint8Array
+}
+
+export interface CliTranscribeListData {
+  tasks: import('./transcribeContract').TranscribeTaskView[]
+  total: number
+}
+
+export type CliTranscribeResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: import('./transcribeContract').TranscribeErrorDetail }
+
 // ─── Cloud Backup types ───
 
 export interface CloudBackupIpcConfig {
@@ -272,6 +300,7 @@ export interface ElectronAPI {
   safeStorageDelete: (key: string) => Promise<boolean>
   safeStorageAvailable: () => Promise<boolean>
   onToggleRecording: (callback: () => void) => () => void
+  apiNotifyResponderReady?: (ready: boolean) => void
   apiNotifySessionStart: (sessionId: string) => void
   apiNotifySessionEnd: (sessionId: string) => void
 
@@ -289,6 +318,16 @@ export interface ElectronAPI {
   apiRespondTags: (requestId: number, tags: ApiTagData[]) => void
   onApiGetRecordingStatus: (callback: (event: unknown, requestId: number) => void) => () => void
   apiRespondRecordingStatus: (requestId: number, status: ApiRecordingStatus) => void
+
+  cliReadImport?: (token: string) => Promise<CliImportPayload>
+  onCliTranscribeSubmit?: (callback: (requestId: number, payload: CliTranscribeSubmitRequest) => void) => () => void
+  cliRespondTranscribeSubmit?: (requestId: number, result: CliTranscribeResult<import('./transcribeContract').TranscribeTaskView>) => void
+  onCliTranscribeList?: (callback: (requestId: number, limit?: number) => void) => () => void
+  cliRespondTranscribeList?: (requestId: number, result: CliTranscribeResult<CliTranscribeListData>) => void
+  onCliTranscribeStatus?: (callback: (requestId: number, taskId: string) => void) => () => void
+  cliRespondTranscribeStatus?: (requestId: number, result: CliTranscribeResult<import('./transcribeContract').TranscribeTaskView>) => void
+  onCliTranscribeRetry?: (callback: (requestId: number, taskId: string) => void) => () => void
+  cliRespondTranscribeRetry?: (requestId: number, result: CliTranscribeResult<import('./transcribeContract').TranscribeTaskView>) => void
 
   apiUpdateOpenApiConfig: (config: { enabled: boolean; token: string }) => void
 

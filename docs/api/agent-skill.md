@@ -8,7 +8,7 @@ An Agent Skill is a `SKILL.md` file that describes a tool's capabilities, setup 
 
 ## Workflow Patterns
 
-The skill defines five recommended workflow patterns:
+The skill defines six recommended workflow patterns:
 
 ### Pattern 1: Meeting Summary → Email Draft
 
@@ -35,7 +35,15 @@ The skill defines five recommended workflow patterns:
 2. Retrieve summaries for each match
 3. Synthesize a cross-session report
 
-### Pattern 5: Real-Time Monitoring
+### Pattern 5: Upload and Transcribe an Existing Recording
+
+When the user already has a phone recording or merged M4A file (requires Volcengine credentials and private temporary storage configured in DeLive SQ; submitting may incur billing):
+
+1. `delive transcribe submit "meeting recording.m4a" --idempotency-key "meeting-001"`
+2. `delive transcribe status TASK_ID` (wait until `stage` is `completed` and `saved` is `true`; use `delive transcribe retry TASK_ID` for retryable failures)
+3. `delive meetings transcript SESSION_ID` or `delive meetings export SESSION_ID --format md --purpose proofreading`
+
+### Pattern 6: Real-Time Monitoring
 
 Connect to the WebSocket for live transcript access:
 

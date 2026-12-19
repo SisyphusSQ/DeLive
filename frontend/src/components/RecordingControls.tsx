@@ -1,13 +1,14 @@
 import { DEFAULT_ASR_VENDOR } from '../types/asr/common'
 import { Select } from './ui/Select'
 import { RecordingStorage } from './RecordingStorage'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useConfirmation } from '../hooks/useConfirmation'
 import { fileTaskApi } from '../utils/volcFileApi'
 import { getVolcCredentialIssue } from '../stores/settingsStore'
 import { FileTaskRow } from './FileTaskRow'
+import { HomeUploadConfirmDialog, HomeUploadTrigger } from './HomeUploadTranscribe'
 import { useFileTaskStore } from '../stores/fileTaskStore'
-import { Mic, Square, Loader2, Settings2, RefreshCw } from 'lucide-react'
+import { Mic, Square, Loader2, Settings2, RefreshCw, Upload } from 'lucide-react'
 import { useRecordingStore } from '../stores/recordingStore'
 import { useUIStore } from '../stores/uiStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -16,6 +17,7 @@ import { buildProviderConnectConfig, isProviderConfigured } from '../utils/provi
 import { getProviderName } from '../utils/providerI18n'
 import { StatusIndicator } from './ui'
 import type { ASRVendor } from '../types/asr'
+import { selectHomeVisibleTasks } from '../utils/volcFileApi'
 
 interface RecordingControlsProps {
   reconnectTranscription?: () => Promise<void>
@@ -25,7 +27,7 @@ interface RecordingControlsProps {
 }
 
 export function RecordingControls({ startRecording, stopRecording, switchProvider, reconnectTranscription }: RecordingControlsProps) {
-  const { t, openSettings } = useUIStore()
+  const { t, openSettings, openFileTask } = useUIStore()
   const hasSource = useRecordingStore(state => state.system || state.microphone)
   const settingsState = useSettingsStore()
   const { settings, availableProviders, updateSettings } = settingsState
@@ -33,8 +35,11 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
   const { confirm, dialog } = useConfirmation()
   const [fileReady, setFileReady] = useState(false)
   const [preferenceError, setPreferenceError] = useState('')
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [droppedExtraCount, setDroppedExtraCount] = useState(0)
+  const [isDraggingAudio, setIsDraggingAudio] = useState(false)
   const jobs = useFileTaskStore(state => state.jobs)
-  const lastSession = useSessionStore(state => state.sessions[0])
+  const sessions = useSessionStore(state => state.sessions)
   useEffect(() => {
     let active = true
     void Promise.resolve().then(() => fileTaskApi().settings()).then(value => { if (active) setFileReady(value.configured) }).catch(() => { if (active) setFileReady(false) })
@@ -55,6 +60,10 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
   const isStopping = recordingState === 'stopping'
   const isSwitching = recordingState === 'switching'
   const isLoading = isStarting || isStopping || isSwitching
+  const homeTasks = useMemo(
+    () => (isIdle ? selectHomeVisibleTasks(jobs, sessions) : []),
+    [isIdle, jobs, sessions],
+  )
 
 
   const configuredProviders = availableProviders.filter(p => {
@@ -73,9 +82,52 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
     }
   }
 
+  const handleDragOver = (event: React.DragEvent) => {
+    if (!isIdle) return
+    event.preventDefault()
+    event.stopPropagation()
+    setIsDraggingAudio(true)
+  }
+
+  const handleDragLeave = (event: React.DragEvent) => {
+    if (!isIdle) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsDraggingAudio(false)
+    }
+  }
+
+  const handleDrop = (event: React.DragEvent) => {
+    if (!isIdle) return
+    event.preventDefault()
+    event.stopPropagation()
+    setIsDraggingAudio(false)
+    const files = Array.from(event.dataTransfer.files || [])
+    if (files.length === 0) return
+    setUploadFile(files[0])
+    setDroppedExtraCount(Math.max(0, files.length - 1))
+  }
+
   return (
-    <div className="space-y-3">
+    <div
+      className={`space-y-3 rounded-lg transition-all ${isDraggingAudio ? 'ring-2 ring-dashed ring-primary/60 bg-primary/5 p-2 -m-2' : ''}`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       {dialog}
+      <HomeUploadConfirmDialog
+        file={uploadFile}
+        droppedExtraCount={droppedExtraCount}
+        onClose={() => { setUploadFile(null); setDroppedExtraCount(0) }}
+      />
+      {isDraggingAudio && (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-xs font-medium text-primary">
+          <Upload className="h-3.5 w-3.5" />
+          松开以检查录音文件并确认转写（不会立即上传）
+        </div>
+      )}
       <fieldset disabled={!isIdle} className="space-y-3">
         <legend className="mb-2 text-sm font-medium">录制模式</legend>
         <div className="flex flex-wrap gap-3">
@@ -99,7 +151,7 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
       {isRecording && !localOnly && reconnectTranscription && <button type="button" className="text-sm underline" onClick={() => void reconnectTranscription()}>重新连接转写（原音继续保存）</button>}
       <RecordingStorage />
       <div className={`flex ${isIdle ? 'flex-col items-center gap-3' : 'items-center gap-5'}`}>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-3">
           <button
             data-settings-entry="recording-provider"
             onClick={handleClick}
@@ -144,6 +196,13 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
               </>
             )}
           </button>
+
+          {isIdle && (
+            <HomeUploadTrigger
+              disabled={isLoading}
+              onPickFile={picked => { setUploadFile(picked); setDroppedExtraCount(0) }}
+            />
+          )}
 
           {!localOnly && (isRecording || isSwitching) && canSwitchProvider && (
             <button
@@ -190,6 +249,11 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
           {isIdle && hasSource && !localOnly && !hasApiKey && (
             <p className="text-muted-foreground">实时转写需要配置所选服务。仅录音可以直接开始。</p>
           )}
+          {isIdle && (
+            <p className="text-xs text-muted-foreground">
+              也可点击「上传录音转写」或直接拖入已有 M4A/MP3/WAV 录音文件，确认后再上传。
+            </p>
+          )}
         </div>
       </div>
 
@@ -232,7 +296,32 @@ export function RecordingControls({ startRecording, stopRecording, switchProvide
 
         </div>
       )}
-      {isIdle && jobs.filter(job => job.sessionId === lastSession?.id).map(job => <FileTaskRow key={job.id} job={job} compact />)}
+      {isIdle && homeTasks.length > 0 && (
+        <section aria-label="主页转写任务" className="space-y-2.5 border-t border-border/60 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold tracking-wide text-muted-foreground">
+              转写任务 · {jobs.length}
+            </h3>
+            <button
+              type="button"
+              className="text-xs text-primary underline underline-offset-2"
+              onClick={() => openFileTask(null)}
+            >
+              在文件页查看全部
+            </button>
+          </div>
+          <div className="space-y-2">
+            {homeTasks.map(job => (
+              <FileTaskRow
+                key={job.id}
+                job={job}
+                compact
+                onOpenInFilePage={() => openFileTask(job.id)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }
