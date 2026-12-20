@@ -12,6 +12,7 @@ import type {
   SessionSummary,
 } from '../shared/electronApi'
 import type { TranscribeTaskView } from '../shared/transcribeContract'
+import type { CliActionResult, CliSessionAction } from '../shared/cliWriteContract'
 import { createPendingRequests } from '../shared/pendingRequests'
 import { broadcastSessionEvent } from './apiBroadcast'
 import { isTrustedSender } from './ipcSecurity'
@@ -29,6 +30,7 @@ const IPC_TIMEOUT_MS = 5000
 const CLI_TRANSCRIBE_SUBMIT_TIMEOUT_MS = 300_000
 const CLI_TRANSCRIBE_ACTION_TIMEOUT_MS = 45_000
 const CLI_TRANSCRIBE_LIST_TIMEOUT_MS = 15_000
+const CLI_SESSION_ACTION_TIMEOUT_MS = 30_000
 
 // Every request carries an id that the renderer echoes back, so concurrent
 // API calls of the same kind each receive their own reply.
@@ -138,6 +140,18 @@ export function requestCliTranscribeRetry(taskId: string): Promise<CliTranscribe
   )
 }
 
+export function requestCliSessionAction<T = unknown>(
+  action: CliSessionAction,
+  timeoutMs = CLI_SESSION_ACTION_TIMEOUT_MS,
+): Promise<CliActionResult<T>> {
+  return requestFromRenderer<CliActionResult<T>>(
+    'cli-session-action',
+    'cli-respond-session-action',
+    timeoutMs,
+    action,
+  )
+}
+
 const RESPONSE_CHANNELS = [
   'api-respond-review-export',
   'api-respond-sessions',
@@ -150,6 +164,7 @@ const RESPONSE_CHANNELS = [
   'cli-respond-transcribe-list',
   'cli-respond-transcribe-status',
   'cli-respond-transcribe-retry',
+  'cli-respond-session-action',
 ]
 
 export function registerApiIpc({ ipcMain, getMainWindow }: RegisterApiIpcOptions): void {

@@ -244,6 +244,12 @@ const electronAPI: ElectronAPI = {
     return () => ipcRenderer.removeListener('cli-transcribe-retry', listener)
   },
   cliRespondTranscribeRetry: (requestId, result) => ipcRenderer.send('cli-respond-transcribe-retry', requestId, result),
+  onCliSessionAction: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number, action: import('../shared/cliWriteContract').CliSessionAction) => callback(requestId, action)
+    ipcRenderer.on('cli-session-action', listener)
+    return () => ipcRenderer.removeListener('cli-session-action', listener)
+  },
+  cliRespondSessionAction: (requestId, result) => ipcRenderer.send('cli-respond-session-action', requestId, result),
 
   apiUpdateOpenApiConfig: (config: { enabled: boolean; token: string }) => {
     ipcRenderer.send('api-update-open-api-config', config)

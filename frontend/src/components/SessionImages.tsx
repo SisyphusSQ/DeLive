@@ -38,6 +38,7 @@ export function SessionImageViewer({ session }: { session: TranscriptSession }) 
 function ImageCard({ sessionId, image, onSeek, onError }: { sessionId: string; image: SessionImage; onSeek?: (ms: number) => void; onError: (message: string) => void }) {
   const [url, setUrl] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(false), [seconds, setSeconds] = useState(String(image.atMs / 1000)), [caption, setCaption] = useState(image.caption)
+  const [baseline, setBaseline] = useState<{ seconds: string; caption: string }>({ seconds: String(image.atMs / 1000), caption: image.caption })
   useEffect(() => {
     let active = true
     void imageDataUrl(sessionId, image).then(value => { if (active) setUrl(value) }).catch(e => { if (active) setError(e.message) })
@@ -48,7 +49,7 @@ function ImageCard({ sessionId, image, onSeek, onError }: { sessionId: string; i
     <div className="flex flex-wrap items-center gap-2 text-xs"><span className="font-medium">图片 · {timestamp(image.atMs)}</span><span className="min-w-0 flex-1 truncate text-muted-foreground" title={image.name}>{image.name}</span></div>
     <div className="flex flex-wrap gap-2">
       <Button variant="secondary" size="sm" disabled={!onSeek} onClick={() => onSeek?.(image.atMs)}><MapPin className="h-3.5 w-3.5" />定位原音</Button>
-      <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setSeconds(String(image.atMs / 1000)); setCaption(image.caption); setEditing(!editing) }}><Pencil className="h-3.5 w-3.5" />编辑时间与说明</Button>
+      <Button variant="secondary" size="sm" disabled={busy} onClick={() => { const initSec = String(image.atMs / 1000); setSeconds(initSec); setCaption(image.caption); setBaseline({ seconds: initSec, caption: image.caption }); setEditing(!editing) }}><Pencil className="h-3.5 w-3.5" />编辑时间与说明</Button>
       <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={busy} onClick={() => { if (window.confirm('删除这张图片及本地副本？原音和其他图片会保留。')) void deleteSessionImage(sessionId, image).catch(e => onError(e.message)) }}><Trash2 className="h-3.5 w-3.5" />删除图片</Button>
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -56,7 +57,13 @@ function ImageCard({ sessionId, image, onSeek, onError }: { sessionId: string; i
     {image.caption && !editing && <p className="whitespace-pre-wrap break-words text-sm leading-6">{image.caption}</p>}
     {editing && <div className="mt-3 space-y-2"><label className="block space-y-2 text-xs font-medium text-muted-foreground">图片时间（秒） <input aria-label="图片时间（秒）" className={`${input} block h-9 w-full text-foreground`} type="number" min="0" step="0.001" value={seconds} onChange={e => setSeconds(e.target.value)} /></label>
       <label className="block space-y-2 text-xs font-medium text-muted-foreground">图片说明<textarea aria-label="图片说明" className={`${input} block min-h-20 w-full text-foreground`} value={caption} onChange={e => setCaption(e.target.value)} /></label>
-      <Button size="sm" loading={busy} disabled={!seconds.trim()} onClick={() => void action(() => editSessionImage(sessionId, image.id, { atMs: Number(seconds) * 1000, caption }))}>保存图片信息</Button></div>}
+      <Button size="sm" loading={busy} disabled={!seconds.trim()} onClick={() => {
+        const patch: Partial<{ atMs: number; caption: string }> = {}
+        if (seconds !== baseline.seconds) patch.atMs = Number(seconds) * 1000
+        if (caption !== baseline.caption) patch.caption = caption
+        if (Object.keys(patch).length === 0) { setEditing(false); return }
+        void action(() => editSessionImage(sessionId, image.id, patch))
+      }}>保存图片信息</Button></div>}
   </article>
 }
 

@@ -5,6 +5,7 @@ export const STORAGE_KEYS = {
   SESSIONS: 'desktoplive_sessions',
   SETTINGS: 'desktoplive_settings',
   TAGS: 'desktoplive_tags',
+  TAGS_VERSION: 'desktoplive_tags_version',
   TOPICS: 'desktoplive_topics',
 } as const
 
@@ -21,6 +22,41 @@ export const SETTINGS_SINGLETON_KEY = 'app_settings'
 export const TAGS_SINGLETON_KEY = 'all_tags'
 
 let dbPromise: Promise<IDBDatabase> | null = null
+let tagIdbWriteQueue: Promise<unknown> = Promise.resolve()
+let inMemoryTagsVersion = 0
+
+export function runSerializedTagIdbWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = tagIdbWriteQueue.catch(() => undefined).then(fn)
+  tagIdbWriteQueue = run.catch(() => undefined)
+  return run
+}
+
+export function readPersistedTagsVersion(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.TAGS_VERSION)
+    if (!raw) return 0
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+export function getStoredTagsVersion(): number {
+  return Math.max(inMemoryTagsVersion, readPersistedTagsVersion())
+}
+
+export function syncInMemoryTagsVersion(version: number): void {
+  if (Number.isFinite(version) && version > inMemoryTagsVersion) {
+    inMemoryTagsVersion = version
+  }
+}
+
+export function allocateNextTagsVersion(): number {
+  const next = getStoredTagsVersion() + 1
+  inMemoryTagsVersion = next
+  return next
+}
 
 export function supportsIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined'

@@ -36,9 +36,14 @@ export async function importSessionImages(sessionId: string, files: File[], atMs
   }
 }
 
-export async function editSessionImage(sessionId: string, imageId: string, patch: { atMs: number; caption: string }): Promise<void> {
-  if (!Number.isFinite(patch.atMs) || patch.atMs < 0) throw new Error('图片时间必须为非负秒数')
-  const sessions = await sessionRepository.mutateDurable(sessionId, current => ({ images: current.images?.map(image => image.id === imageId ? { ...image, ...patch } : image) }))
+export async function editSessionImage(sessionId: string, imageId: string, patch: Partial<{ atMs: number; caption: string }>): Promise<void> {
+  if (patch.atMs !== undefined && (!Number.isFinite(patch.atMs) || patch.atMs < 0)) throw new Error('图片时间必须为非负秒数')
+  if (patch.atMs === undefined && patch.caption === undefined) return
+  const sessions = await sessionRepository.mutateDurable(sessionId, current => ({
+    images: current.images
+      ?.map(image => (image.id === imageId ? { ...image, ...patch } : image))
+      .sort((a, b) => a.atMs - b.atMs || a.id.localeCompare(b.id)),
+  }))
   useSessionStore.setState({ sessions })
 }
 

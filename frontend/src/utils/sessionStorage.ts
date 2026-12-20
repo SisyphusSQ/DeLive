@@ -1,15 +1,20 @@
-import type { TranscriptSession } from '../types'
+import type { Tag, TranscriptSession } from '../types'
 import {
+  allocateNextTagsVersion,
   createTransaction,
   getMetaValue,
+  getStoredTagsVersion,
   META_KEY_SESSIONS_MIGRATED,
   openAppDatabase,
   removeLocalStorageItem,
+  runSerializedTagIdbWrite,
   SESSION_STORE,
   SESSION_UPDATED_AT_INDEX,
   setMetaValue,
   STORAGE_KEYS,
   supportsIndexedDb,
+  TAGS_SINGLETON_KEY,
+  TAGS_STORE,
 } from './storageShared'
 
 function getLegacySessionsFromLocalStorage(): TranscriptSession[] {
@@ -171,10 +176,99 @@ export async function saveSessions(sessions: TranscriptSession[]): Promise<void>
   await replaceSessionsInIndexedDb(sorted)
 }
 
+async function upsertSessionWithTagsInIndexedDb(
+  session: TranscriptSession,
+  tags: Tag[],
+  version: number,
+): Promise<void> {
+  const db = await openAppDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction([SESSION_STORE, TAGS_STORE], 'readwrite')
+    transaction.onerror = transaction.onabort = () =>
+      reject(transaction.error ?? new Error('Failed to atomically persist session and tags in IndexedDB'))
+    transaction.oncomplete = () => resolve()
+    try {
+      transaction.objectStore(SESSION_STORE).put(session)
+      transaction.objectStore(TAGS_STORE).put({ id: TAGS_SINGLETON_KEY, data: tags, version })
+    } catch (error) {
+      transaction.abort()
+      reject(error)
+    }
+  })
+}
+
 export async function upsertSession(session: TranscriptSession): Promise<void> {
   if (!supportsIndexedDb()) { upsertLegacySessionInLocalStorage(session); return }
   await ensureSessionMigration()
   await upsertSessionInIndexedDb(session)
+}
+
+export async function upsertSessionWithTags(
+  session: TranscriptSession,
+  tags?: Tag[],
+  rollback?: { previousSession?: TranscriptSession; previousTags?: Tag[] },
+): Promise<void> {
+  if (!tags) {
+    await upsertSession(session)
+    return
+  }
+  return runSerializedTagIdbWrite(async () => {
+    const serializedTags = JSON.stringify(tags)
+    const previousVersion = getStoredTagsVersion()
+    const nextVersion = allocateNextTagsVersion()
+    const previousTagsRaw = localStorage.getItem(STORAGE_KEYS.TAGS)
+    const previousVersionRaw = localStorage.getItem(STORAGE_KEYS.TAGS_VERSION)
+    if (!supportsIndexedDb()) {
+      const previousSessionsRaw = localStorage.getItem(STORAGE_KEYS.SESSIONS)
+      try {
+        upsertLegacySessionInLocalStorage(session)
+        localStorage.setItem(STORAGE_KEYS.TAGS, serializedTags)
+        localStorage.setItem(STORAGE_KEYS.TAGS_VERSION, String(nextVersion))
+      } catch (error) {
+        const writeMsg = error instanceof Error ? error.message : String(error ?? '未知错误')
+        try {
+          if (previousSessionsRaw === null) localStorage.removeItem(STORAGE_KEYS.SESSIONS)
+          else localStorage.setItem(STORAGE_KEYS.SESSIONS, previousSessionsRaw)
+          if (previousTagsRaw === null) localStorage.removeItem(STORAGE_KEYS.TAGS)
+          else localStorage.setItem(STORAGE_KEYS.TAGS, previousTagsRaw)
+          if (previousVersionRaw === null) localStorage.removeItem(STORAGE_KEYS.TAGS_VERSION)
+          else localStorage.setItem(STORAGE_KEYS.TAGS_VERSION, previousVersionRaw)
+        } catch (rollbackError) {
+          const rbMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError ?? '未知错误')
+          throw new Error(`会议与标签写入失败（${writeMsg}），且本地回滚失败（${rbMsg}）`)
+        }
+        throw new Error(`会议与标签写入失败，已回滚原数据：${writeMsg}`)
+      }
+      return
+    }
+
+    await ensureSessionMigration()
+    await upsertSessionWithTagsInIndexedDb(session, tags, nextVersion)
+    try {
+      localStorage.setItem(STORAGE_KEYS.TAGS, serializedTags)
+      localStorage.setItem(STORAGE_KEYS.TAGS_VERSION, String(nextVersion))
+    } catch (error) {
+      const mirrorMsg = error instanceof Error ? error.message : String(error ?? '未知错误')
+      try {
+        if (previousTagsRaw === null) localStorage.removeItem(STORAGE_KEYS.TAGS)
+        else localStorage.setItem(STORAGE_KEYS.TAGS, previousTagsRaw)
+        if (previousVersionRaw === null) localStorage.removeItem(STORAGE_KEYS.TAGS_VERSION)
+        else localStorage.setItem(STORAGE_KEYS.TAGS_VERSION, previousVersionRaw)
+      } catch {
+        // best effort restore of localStorage before IDB rollback
+      }
+      if (rollback?.previousSession && rollback?.previousTags) {
+        try {
+          await upsertSessionWithTagsInIndexedDb(rollback.previousSession, rollback.previousTags, previousVersion)
+        } catch (rollbackError) {
+          const rbMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError ?? '未知错误')
+          throw new Error(`会议与标签已提交至数据库，但本地镜像更新失败（${mirrorMsg}）且回滚失败（${rbMsg}）；请重启应用以从数据库自动对账恢复`)
+        }
+        throw new Error(`本地标签镜像更新失败，已回滚数据库事务：${mirrorMsg}`)
+      }
+      throw new Error(`会议与标签已提交至数据库，但本地镜像更新失败（${mirrorMsg}）；请重启应用以从数据库自动对账恢复`)
+    }
+  })
 }
 
 export async function upsertSessions(sessions: TranscriptSession[]): Promise<void> {
