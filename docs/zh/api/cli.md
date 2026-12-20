@@ -16,7 +16,7 @@ ln -s "/Applications/DeLive SQ.app/Contents/Resources/bin/delive" \
   "$HOME/.local/bin/delive"
 ```
 
-用同一个系统账号运行 DeLive SQ 和 CLI，即可查询资料和提交录音转写。开放 API 关闭时也能使用，无需配置令牌。使用自定义桌面配置目录时，将 `DELIVE_USER_DATA_DIR` 设为该目录的绝对路径。macOS 和 Linux 使用当前用户私有目录中的 Unix socket；Windows 使用独立的本机回环端口，每次启动自动生成凭据，仅当前用户可读取凭据文件。写操作（提交/重试转写）仅开放于该同用户私有通道，不会暴露到外部 HTTP/WebSocket 开放 API。
+用同一个系统账号运行 DeLive SQ 和 CLI，即可查询资料、回填总结/元数据/导图/图片并提交录音转写。开放 API 关闭时也能使用，无需配置令牌。使用自定义桌面配置目录时，将 `DELIVE_USER_DATA_DIR` 设为该目录的绝对路径。macOS 和 Linux 使用当前用户私有目录中的 Unix socket；Windows 使用独立的本机回环端口，每次启动自动生成凭据，仅当前用户可读取凭据文件。所有写操作（元数据/总结/导图/图片/标签/主题修改，以及提交/重试转写）仅开放于该同用户私有通道，不会暴露到外部 HTTP/WebSocket 开放 API。
 
 ## 会议查询与导出
 
@@ -31,7 +31,69 @@ delive meetings export MEETING_ID --format srt --output meeting.srt
 
 `meetings export` 与回顾页共用采用稿、说话人和时间码规则。默认输出 Markdown 阅读稿。校对稿包含版本 ID、逐段正文和校对标记。待确认区段需要显式传入 `--allow-pending`。缺少有效逐句时间的稿件可以导出 Markdown 和 TXT。命令将正文写到标准输出，`--output` 写入新文件，遇到同名文件报错。
 
-`meetings show|transcript|summary|images` 分别返回会议详情、原始及校对文本、已有摘要和图片清单。`topics`、`tags` 和 `status` 返回主题、标签和录制状态。
+`meetings show|transcript|summary|images` 分别返回会议详情、原始及校对文本、已有摘要与导图（含 `currentInputFingerprint`）以及图片清单。`topics`、`tags` 和 `status` 返回主题、标签和录制状态。
+
+## 回填元数据、AI 总结、导图与图片素材（Agent 工作流）
+
+适用于由外部 Agent 分析会议逐字稿后，将标题、标签、主题、结构化总结、思维导图或图片素材直接写回 DeLive SQ。所有写入均通过桌面端串行事务落盘，并自动计算最新 `inputFingerprint`（桌面端打开回顾页不会误报“结果过期”）。
+
+### 一键原子回填（推荐）
+
+```sh
+cat <<'EOF' | delive meetings apply MEETING_ID --stdin
+{
+  "title": "2026-12-20 产品架构评审",
+  "topic": "研发周会",
+  "tags": ["CLI", "架构评审"],
+  "postProcess": {
+    "summary": "## 结论\n\n```mermaid\nflowchart LR\n  Agent --> CLI --> DeLive\n```",
+    "actionItems": ["补齐 CLI 写接口", "完成前端渲染自审"],
+    "keywords": ["CLI", "Markmap", "Mermaid"],
+    "chapters": [
+      { "title": "需求确认", "summary": "确认默认自动创建标签", "startMs": 12000, "endMs": 68000 }
+    ],
+    "model": "agent"
+  },
+  "mindMap": {
+    "title": "CLI 方案导图",
+    "markdown": "# CLI 方案\n## 元数据\n### 标题与标签\n## 总结与做图\n### AI 总结\n### 思维导图\n### Mermaid"
+  }
+}
+EOF
+```
+
+- 校验全部通过后在单次事务中原子写入；允许的顶层字段为 `title`、`topic`、`tags`、`addTags`、`removeTags`、`createMissingTags`、`postProcess`、`mindMap`、`mergeSummary`、`force`、`ifMatchFingerprint`（图片素材导入/更新/删除请使用 `delive meetings images add|update|remove`）；遇到未识别或非法字段直接拒绝且不产生半成品或孤儿标签。
+- 支持 `--file JSON`、`--stdin`、`--no-create-tags`（严格模式，对新增与移除中的未知标签均返回 `TAG_NOT_FOUND`）、`--merge-summary`、`--force`（覆盖未保存的导图草稿）和 `--if-match-fingerprint <SHA256>`（乐观锁）。
+
+### 分命令独立调用
+
+```sh
+# 修改标题、主题、标签（不存在的标签名默认自动创建；传 --no-create-tags 严格校验）
+delive meetings update MEETING_ID --title "产品周会" --topic "研发周会" --tags "产品,周会"
+delive meetings update MEETING_ID --add-tag "待跟进" --remove-tag "临时"
+delive meetings update MEETING_ID --clear-topic --clear-tags
+
+# 独立创建标签与主题（同名幂等复用）
+delive tags create "架构评审" --color purple
+delive topics create "研发周会" --emoji "🛠️" --description "每周技术同步"
+
+# 写入或清空 AI 总结（summary 正文支持 GFM 与 ```mermaid 图表渲染）
+delive meetings summary set MEETING_ID --file summary.json [--merge] [--if-match-fingerprint SHA256]
+delive meetings summary set MEETING_ID --summary-file summary.md --keyword "CLI" --action-item "补单测"
+delive meetings summary clear MEETING_ID
+
+# 思维导图：写入、查看、清空、导出为 Markdown / SVG / PNG
+delive meetings mindmap set MEETING_ID --file map.md --title "会议导图" [--force]
+delive meetings mindmap show MEETING_ID [--raw]
+delive meetings mindmap export MEETING_ID --format png --output ./mindmap.png
+delive meetings mindmap export MEETING_ID --format svg --output ./mindmap.svg
+delive meetings mindmap clear MEETING_ID [--force]
+
+# 会议图片素材：导入本地 PNG/JPEG/WebP、修改时间点/说明、删除
+delive meetings images add MEETING_ID ./architecture.png --at-ms 125000 --caption "系统架构图"
+delive meetings images update MEETING_ID IMAGE_ID --at-ms 130000 --caption "更新说明"
+delive meetings images remove MEETING_ID IMAGE_ID
+```
 
 ## 上传已有录音并发起转写
 
@@ -80,7 +142,7 @@ delive meetings export SESSION_ID --format md --purpose reading
 | --- | --- | --- |
 | `0` | 命令执行成功（`status` 请通过 JSON `stage` 判断任务状态） | — |
 | `1` | 上传、远端服务拒绝、本地保存或其他内部错误 | `UPLOAD_FAILED`、`SERVICE_REJECTED`、`SAVE_PENDING` |
-| `2` | 参数错误，或文件不存在、不可读、格式不支持、超 512 MB / 5 小时 | `INVALID_ARGUMENT`、`INVALID_FILE`、`FILE_UNREADABLE`、`UNSUPPORTED_FORMAT`、`FILE_TOO_LARGE`、`DURATION_EXCEEDED` |
-| `3` | DeLive SQ 未运行或会议资料库未就绪 | `APP_NOT_RUNNING`、`LIBRARY_UNAVAILABLE` |
+| `2` | 参数错误、导图 Markdown 无效，或文件不存在、不可读、格式不支持、超限 | `INVALID_ARGUMENT`、`INVALID_MINDMAP`、`INVALID_FILE`、`FILE_UNREADABLE`、`UNSUPPORTED_FORMAT`、`FILE_TOO_LARGE`、`DURATION_EXCEEDED` |
+| `3` | DeLive SQ 未运行或会议资料库未就绪（含备份恢复中） | `APP_NOT_RUNNING`、`LIBRARY_UNAVAILABLE` |
 | `4` | 缺少火山识别凭据或私有临时对象存储配置 | `MISSING_VOLC_CREDENTIALS`、`MISSING_STORAGE_CONFIG` |
-| `5` | 任务不存在、进行中/已完成冲突、提交结果未知或不可重试 | `TASK_NOT_FOUND`、`TASK_IN_PROGRESS`、`TASK_ALREADY_COMPLETED`、`SUBMISSION_UNKNOWN`、`TASK_NOT_RETRYABLE` |
+| `5` | 目标不存在、任务状态冲突、输入指纹过期、导图草稿冲突或写入结果未知 | `SESSION_NOT_FOUND`、`TAG_NOT_FOUND`、`TOPIC_NOT_FOUND`、`IMAGE_NOT_FOUND`、`MINDMAP_NOT_FOUND`、`STALE_INPUT`、`DRAFT_CONFLICT`、`WRITE_RESULT_UNKNOWN`、`TASK_NOT_FOUND`、`TASK_IN_PROGRESS`、`TASK_ALREADY_COMPLETED`、`SUBMISSION_UNKNOWN`、`TASK_NOT_RETRYABLE` |

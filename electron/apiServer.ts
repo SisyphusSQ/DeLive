@@ -257,6 +257,7 @@ export async function handleMeetingRequest(req: IncomingMessage, res: ServerResp
       }
       jsonResponse(res, 200, {
         sessionId: session.id,
+        currentInputFingerprint: session.currentInputFingerprint,
         postProcess: session.postProcess,
         mindMap: session.mindMap,
       })

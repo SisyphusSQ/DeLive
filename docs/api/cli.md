@@ -16,7 +16,7 @@ ln -s "/Applications/DeLive SQ.app/Contents/Resources/bin/delive" \
   "$HOME/.local/bin/delive"
 ```
 
-Run DeLive SQ and the CLI under the same OS account. The bundled CLI works with Open API switched off and needs no token configuration. For a custom desktop profile, set `DELIVE_USER_DATA_DIR` to its absolute directory. macOS and Linux use a Unix socket in a user-only directory; Windows uses a separate loopback listener with an automatically generated per-launch credential stored in a file readable only by the current user. Transcription write operations are restricted to this private channel and are never exposed on the external HTTP/WebSocket Open API.
+Run DeLive SQ and the CLI under the same OS account. The bundled CLI works with Open API switched off and needs no token configuration. For a custom desktop profile, set `DELIVE_USER_DATA_DIR` to its absolute directory. macOS and Linux use a Unix socket in a user-only directory; Windows uses a separate loopback listener with an automatically generated per-launch credential stored in a file readable only by the current user. All write operations (updating metadata/summaries/mind maps/images/tags/topics and submitting/retrying transcriptions) are restricted to this private channel and are never exposed on the external HTTP/WebSocket Open API.
 
 ## Querying and Exporting Meetings
 
@@ -32,7 +32,69 @@ delive meetings export MEETING_ID --format srt --output meeting.srt
 
 Export uses the Review tab’s adopted version, speaker names and timestamps. The default is a Markdown reading copy. Proofreading includes the version ID and per-segment review markers. Pending sections require explicit `--allow-pending`. Subtitle formats require valid segment timestamps. Export writes to stdout or creates a new file with `--output`.
 
-Use `meetings show|transcript|summary|images` for details, raw and corrected transcripts, saved summaries and the image manifest. Use `topics`, `tags` and `status` for categories, labels and recording status.
+Use `meetings show|transcript|summary|images` for details, raw and corrected transcripts, saved summaries/mind maps (including `currentInputFingerprint`), and the image manifest. Use `topics`, `tags` and `status` for categories, labels and recording status.
+
+## Writing Back Metadata, Summaries, Mind Maps, and Images
+
+External agents can analyze a meeting transcript and write back titles, tags, topics, structured summaries, Markmap mind maps, and image assets directly into DeLive SQ. All writes persist durably via serialized transactions and automatically stamp `inputFingerprint` so desktop Review shows results as up-to-date.
+
+### One-Shot Atomic Apply
+
+```sh
+cat <<'EOF' | delive meetings apply MEETING_ID --stdin
+{
+  "title": "Architecture Review 2026-12-20",
+  "topic": "Engineering",
+  "tags": ["CLI", "Architecture"],
+  "postProcess": {
+    "summary": "## Decisions\n\n```mermaid\nflowchart LR\n  Agent --> CLI --> DeLive\n```",
+    "actionItems": ["Implement CLI write endpoints", "Verify Mermaid rendering"],
+    "keywords": ["CLI", "Markmap", "Mermaid"],
+    "chapters": [
+      { "title": "Scope Alignment", "summary": "Auto-create missing tags by default", "startMs": 12000, "endMs": 68000 }
+    ],
+    "model": "agent"
+  },
+  "mindMap": {
+    "title": "CLI Design Map",
+    "markdown": "# CLI Design\n## Metadata\n### Title & Tags\n## Summary & Diagrams\n### AI Summary\n### Mind Map\n### Mermaid"
+  }
+}
+EOF
+```
+
+- All fields are strictly validated before mutating tags or session data (zero partial writes on failure). Allowed top-level fields are `title`, `topic`, `tags`, `addTags`, `removeTags`, `createMissingTags`, `postProcess`, `mindMap`, `mergeSummary`, `force`, and `ifMatchFingerprint` (use `delive meetings images add|update|remove` for image assets); unknown keys are rejected with `INVALID_ARGUMENT`.
+- Supports `--file JSON`, `--stdin`, `--no-create-tags` (strict mode: unknown tags in replace, add, or remove return `TAG_NOT_FOUND`), `--merge-summary`, `--force` (override unsaved mind map draft), and `--if-match-fingerprint <SHA256>`.
+
+### Granular Write & Export Commands
+
+```sh
+# Update title, topic, and tags (missing tag names auto-create by default; pass --no-create-tags to fail instead)
+delive meetings update MEETING_ID --title "Weekly Sync" --topic "Engineering" --tags "Product,Sync"
+delive meetings update MEETING_ID --add-tag "Follow-up" --remove-tag "Temp"
+delive meetings update MEETING_ID --clear-topic --clear-tags
+
+# Create tags and topics directly (idempotent by case-insensitive name)
+delive tags create "Architecture" --color purple
+delive topics create "Engineering" --emoji "🛠️" --description "Weekly engineering sync"
+
+# Write or clear AI summary (fenced ```mermaid diagrams render natively in the desktop summary tab)
+delive meetings summary set MEETING_ID --file summary.json [--merge] [--if-match-fingerprint SHA256]
+delive meetings summary set MEETING_ID --summary-file summary.md --keyword "CLI" --action-item "Add tests"
+delive meetings summary clear MEETING_ID
+
+# Mind map: write, inspect, export (md/svg/png), and clear
+delive meetings mindmap set MEETING_ID --file map.md --title "Meeting Map" [--force]
+delive meetings mindmap show MEETING_ID [--raw]
+delive meetings mindmap export MEETING_ID --format png --output ./mindmap.png
+delive meetings mindmap export MEETING_ID --format svg --output ./mindmap.svg
+delive meetings mindmap clear MEETING_ID [--force]
+
+# Session image assets: import PNG/JPEG/WebP, update timestamp/caption, remove
+delive meetings images add MEETING_ID ./architecture.png --at-ms 125000 --caption "System diagram"
+delive meetings images update MEETING_ID IMAGE_ID --at-ms 130000 --caption "Updated caption"
+delive meetings images remove MEETING_ID IMAGE_ID
+```
 
 ## Uploading and Transcribing Existing Audio
 
@@ -81,7 +143,7 @@ delive meetings export SESSION_ID --format md --purpose reading
 | --- | --- | --- |
 | `0` | Command succeeded (for `status`, inspect JSON `stage`) | — |
 | `1` | Upload, provider rejection, save, or internal error | `UPLOAD_FAILED`, `SERVICE_REJECTED`, `SAVE_PENDING` |
-| `2` | Invalid arguments or invalid/unreadable/unsupported/oversized audio file | `INVALID_ARGUMENT`, `INVALID_FILE`, `FILE_UNREADABLE`, `UNSUPPORTED_FORMAT`, `FILE_TOO_LARGE`, `DURATION_EXCEEDED` |
-| `3` | DeLive SQ is not running or meeting library is unavailable | `APP_NOT_RUNNING`, `LIBRARY_UNAVAILABLE` |
+| `2` | Invalid arguments, invalid mind map Markdown, or invalid/unreadable/unsupported/oversized file | `INVALID_ARGUMENT`, `INVALID_MINDMAP`, `INVALID_FILE`, `FILE_UNREADABLE`, `UNSUPPORTED_FORMAT`, `FILE_TOO_LARGE`, `DURATION_EXCEEDED` |
+| `3` | DeLive SQ is not running or meeting library is unavailable (including backup restore) | `APP_NOT_RUNNING`, `LIBRARY_UNAVAILABLE` |
 | `4` | Missing Volcengine credentials or private temporary storage configuration | `MISSING_VOLC_CREDENTIALS`, `MISSING_STORAGE_CONFIG` |
-| `5` | Task not found, active/completed conflict, unknown submission, or not retryable | `TASK_NOT_FOUND`, `TASK_IN_PROGRESS`, `TASK_ALREADY_COMPLETED`, `SUBMISSION_UNKNOWN`, `TASK_NOT_RETRYABLE` |
+| `5` | Resource not found, conflict, stale input fingerprint, unsaved draft conflict, or unknown write outcome | `SESSION_NOT_FOUND`, `TAG_NOT_FOUND`, `TOPIC_NOT_FOUND`, `IMAGE_NOT_FOUND`, `MINDMAP_NOT_FOUND`, `STALE_INPUT`, `DRAFT_CONFLICT`, `WRITE_RESULT_UNKNOWN`, `TASK_NOT_FOUND`, `TASK_IN_PROGRESS`, `TASK_ALREADY_COMPLETED`, `SUBMISSION_UNKNOWN`, `TASK_NOT_RETRYABLE` |

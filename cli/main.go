@@ -24,22 +24,50 @@ import (
 
 const usage = `delive — DeLive SQ command line
 
-  delive health | status | topics | tags
+  delive health | status
+  delive topics [create NAME [--emoji EMOJI] [--description TEXT]]
+  delive tags [create NAME [--color COLOR]]
   delive meetings list [--limit N] [--offset N]
   delive meetings search QUERY [--limit N] [--offset N]
-  delive meetings show|versions|images|transcript|summary ID
+  delive meetings show|versions|transcript ID
   delive meetings export ID [--format md|txt|srt|vtt] [--purpose reading|proofreading]
                             [--allow-pending] [--output FILE]
+  delive meetings update ID [--title TITLE] [--topic TOPIC | --clear-topic]
+                            [--tags TAG1,TAG2 | --clear-tags | --add-tag TAG ... --remove-tag TAG ...]
+                            [--no-create-tags]
+  delive meetings summary ID
+  delive meetings summary set ID [--file JSON | --stdin] [--summary TEXT | --summary-file MD]
+                                 [--action-item ITEM ...] [--keyword WORD ...]
+                                 [--title-suggestion TEXT] [--tag-suggestion TAG ...]
+                                 [--image-id ID ...] [--source-model MODEL]
+                                 [--merge] [--if-match-fingerprint SHA256]
+  delive meetings summary clear ID [--if-match-fingerprint SHA256]
+  delive meetings mindmap show ID [--raw]
+  delive meetings mindmap set ID [--file MD | --stdin | --markdown MD] [--title TITLE]
+                                 [--image-id ID ...] [--source-model MODEL]
+                                 [--force] [--if-match-fingerprint SHA256]
+  delive meetings mindmap clear ID [--force] [--if-match-fingerprint SHA256]
+  delive meetings mindmap export ID [--format md|svg|png] [--output FILE]
+  delive meetings images ID
+  delive meetings images add ID FILE [--at-ms MS] [--caption TEXT]
+  delive meetings images update ID IMAGE_ID [--at-ms MS] [--caption TEXT]
+  delive meetings images remove ID IMAGE_ID
+  delive meetings apply ID [--file JSON | --stdin] [--no-create-tags] [--merge-summary]
+                           [--force] [--if-match-fingerprint SHA256]
   delive transcribe submit FILE [--title TITLE] [--idempotency-key KEY]
   delive transcribe status TASK_ID
   delive transcribe retry TASK_ID
   delive transcribe list [--limit N]
 
-Queries print JSON (--json is optional). Export writes the adopted transcript
-to stdout or a new file. Transcribe commands upload a temporary audio copy to
-your configured private object storage and submit it to Volcengine Standard
-File ASR 2.0 (may incur billing; source file is kept and temporary objects are
-cleaned up). Run "delive transcribe --help" for details and exit codes.
+Queries and write commands print JSON (--json is optional). Export commands write
+the artifact to stdout or a new file (--output). Missing tags are auto-created by
+default unless --no-create-tags is passed. Write operations only work over the
+same-user private CLI channel and are never exposed on the Open API port.
+
+Transcribe commands upload a temporary audio copy to your configured private object
+storage and submit it to Volcengine Standard File ASR 2.0 (may incur billing; source
+file is kept and temporary objects are cleaned up). Run "delive transcribe --help"
+for details and exit codes.
 
 Start DeLive SQ under your OS account before running commands.
 For a custom desktop profile, set DELIVE_USER_DATA_DIR to its absolute path.
@@ -106,13 +134,15 @@ func (e *cliError) Error() string {
 
 func exitCodeForCode(code string, httpStatus int) int {
 	switch code {
-	case "INVALID_ARGUMENT", "INVALID_FILE", "FILE_UNREADABLE", "UNSUPPORTED_FORMAT", "FILE_TOO_LARGE", "DURATION_EXCEEDED":
+	case "INVALID_ARGUMENT", "INVALID_FILE", "FILE_UNREADABLE", "UNSUPPORTED_FORMAT", "FILE_TOO_LARGE", "DURATION_EXCEEDED", "INVALID_MINDMAP":
 		return 2
 	case "APP_NOT_RUNNING", "LIBRARY_UNAVAILABLE":
 		return 3
 	case "MISSING_VOLC_CREDENTIALS", "MISSING_STORAGE_CONFIG":
 		return 4
-	case "TASK_NOT_FOUND", "TASK_IN_PROGRESS", "TASK_ALREADY_COMPLETED", "TASK_NOT_RETRYABLE", "SUBMISSION_UNKNOWN":
+	case "TASK_NOT_FOUND", "TASK_IN_PROGRESS", "TASK_ALREADY_COMPLETED", "TASK_NOT_RETRYABLE", "SUBMISSION_UNKNOWN",
+		"SESSION_NOT_FOUND", "TAG_NOT_FOUND", "TOPIC_NOT_FOUND", "IMAGE_NOT_FOUND", "MINDMAP_NOT_FOUND",
+		"STALE_INPUT", "DRAFT_CONFLICT", "CONFLICT", "WRITE_RESULT_UNKNOWN":
 		return 5
 	}
 	switch httpStatus {
@@ -138,6 +168,7 @@ type command struct {
 	body           []byte
 	timeout        time.Duration
 	export         bool
+	rawMindMap     bool
 	help           string
 	idempotencyKey string
 }
@@ -162,17 +193,25 @@ func isUnreachableDialError(err error) bool {
 }
 
 func resolveSubmitFilePath(fileArg string) (string, error) {
+	return resolveLocalFilePath(fileArg, "audio file")
+}
+
+func resolveImageFilePath(fileArg string) (string, error) {
+	return resolveLocalFilePath(fileArg, "image file")
+}
+
+func resolveLocalFilePath(fileArg, fileKind string) (string, error) {
 	// Stat the exact user-provided path first so OS kernel resolves symlinks + ".." natively
 	// instead of lexical filepath.Abs/Clean collapsing "symlink/.." to a different directory.
 	rawStat, err := os.Stat(fileArg)
 	if err != nil {
 		if os.IsPermission(err) {
-			return "", &cliError{code: "FILE_UNREADABLE", message: "cannot read audio file: permission denied", exitCode: 2}
+			return "", &cliError{code: "FILE_UNREADABLE", message: fmt.Sprintf("cannot read %s: permission denied", fileKind), exitCode: 2}
 		}
-		return "", &cliError{code: "INVALID_FILE", message: fmt.Sprintf("cannot access audio file: %s", fileArg), exitCode: 2}
+		return "", &cliError{code: "INVALID_FILE", message: fmt.Sprintf("cannot access %s: %s", fileKind, fileArg), exitCode: 2}
 	}
 	if !rawStat.Mode().IsRegular() {
-		return "", &cliError{code: "INVALID_FILE", message: "path must point to a regular audio file", exitCode: 2}
+		return "", &cliError{code: "INVALID_FILE", message: fmt.Sprintf("path must point to a regular %s", fileKind), exitCode: 2}
 	}
 
 	joinExact := func(dir, base string) string {
@@ -216,7 +255,7 @@ func resolveSubmitFilePath(fileArg string) (string, error) {
 	if candidate != "" {
 		if candStat, statErr := os.Stat(candidate); statErr == nil && os.SameFile(rawStat, candStat) {
 			if !utf8.ValidString(candidate) {
-				return "", &cliError{code: "INVALID_FILE", message: "audio file path contains invalid UTF-8 bytes and cannot be sent losslessly", exitCode: 2}
+				return "", &cliError{code: "INVALID_FILE", message: fmt.Sprintf("%s path contains invalid UTF-8 bytes and cannot be sent losslessly", fileKind), exitCode: 2}
 			}
 			return candidate, nil
 		}
@@ -233,10 +272,10 @@ func resolveSubmitFilePath(fileArg string) (string, error) {
 	}
 	realStat, err := os.Stat(absReal)
 	if err != nil || !os.SameFile(rawStat, realStat) {
-		return "", &cliError{code: "INVALID_FILE", message: "resolved audio path does not match the specified file", exitCode: 2}
+		return "", &cliError{code: "INVALID_FILE", message: fmt.Sprintf("resolved %s path does not match the specified file", fileKind), exitCode: 2}
 	}
 	if !utf8.ValidString(absReal) {
-		return "", &cliError{code: "INVALID_FILE", message: "audio file path contains invalid UTF-8 bytes and cannot be sent losslessly", exitCode: 2}
+		return "", &cliError{code: "INVALID_FILE", message: fmt.Sprintf("%s path contains invalid UTF-8 bytes and cannot be sent losslessly", fileKind), exitCode: 2}
 	}
 	return absReal, nil
 }
@@ -394,6 +433,10 @@ func parseTranscribe(args []string) (command, error) {
 }
 
 func parse(args []string) (command, error) {
+	return parseWithStdin(args, os.Stdin)
+}
+
+func parseWithStdin(args []string, stdin io.Reader) (command, error) {
 	c := command{method: http.MethodGet, query: url.Values{}, timeout: 15 * time.Second}
 	if len(args) == 0 {
 		return c, &cliError{code: "INVALID_ARGUMENT", message: "missing command; see delive --help", exitCode: 2}
@@ -403,6 +446,12 @@ func parse(args []string) (command, error) {
 	if action == "transcribe" {
 		return parseTranscribe(args)
 	}
+	if action == "tags" {
+		return parseTagsCommand(args)
+	}
+	if action == "topics" {
+		return parseTopicsCommand(args)
+	}
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	if action == "meetings" {
@@ -410,6 +459,18 @@ func parse(args []string) (command, error) {
 			return c, &cliError{code: "INVALID_ARGUMENT", message: "missing meetings subcommand", exitCode: 2}
 		}
 		action, args = args[0], args[1:]
+		switch action {
+		case "update":
+			return parseMeetingsUpdate(args)
+		case "summary":
+			return parseMeetingsSummary(args, stdin)
+		case "mindmap":
+			return parseMeetingsMindMap(args, stdin)
+		case "images":
+			return parseMeetingsImages(args)
+		case "apply":
+			return parseMeetingsApply(args, stdin)
+		}
 		c.path = "/sessions"
 		switch action {
 		case "list", "search":
@@ -430,14 +491,14 @@ func parse(args []string) (command, error) {
 					return nil
 				})
 			}
-		case "show", "summary", "transcript", "images", "versions", "export":
+		case "show", "transcript", "versions", "export":
 			if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "--") || args[0] == "." || args[0] == ".." {
 				return c, &cliError{code: "INVALID_ARGUMENT", message: "a meeting ID is required", exitCode: 2}
 			}
 			c.path += "/" + url.PathEscape(args[0])
 			args = args[1:]
 			switch action {
-			case "versions", "images":
+			case "versions":
 				c.field = action
 			case "export":
 				c.export = true
@@ -458,7 +519,7 @@ func parse(args []string) (command, error) {
 					return c, &cliError{code: "INVALID_ARGUMENT", message: "unexpected export argument", exitCode: 2}
 				}
 				return c, nil
-			case "summary", "transcript":
+			case "transcript":
 				c.path += "/" + action
 			}
 		default:
@@ -466,7 +527,7 @@ func parse(args []string) (command, error) {
 		}
 	} else {
 		switch action {
-		case "health", "status", "topics", "tags":
+		case "health", "status":
 			c.path = "/" + action
 		default:
 			return c, &cliError{code: "INVALID_ARGUMENT", message: fmt.Sprintf("unknown command %q", action), exitCode: 2}
@@ -531,16 +592,28 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 	}
 	isTranscribe := strings.HasPrefix(c.path, "/transcribe/")
 	isTranscribePost := c.method == http.MethodPost && isTranscribe
+	isCliMutation := strings.HasPrefix(c.path, "/cli/") && c.method != http.MethodGet && c.method != http.MethodHead
+	unknownWriteError := func(cause error) error {
+		return &cliError{
+			code:        "WRITE_RESULT_UNKNOWN",
+			message:     fmt.Sprintf("write request timed out or dropped before response: %v", cause),
+			remediation: "DeLive SQ may have already committed this write; inspect current state via delive meetings show/summary/images before retrying",
+			exitCode:    5,
+		}
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		if !isUnreachableDialError(err) {
 			if isTranscribePost {
 				return unknownSubmissionError(c, err)
 			}
+			if isCliMutation {
+				return unknownWriteError(err)
+			}
 			return &cliError{
 				code:        "LIBRARY_UNAVAILABLE",
 				message:     fmt.Sprintf("DeLive SQ did not finish responding in time: %v", err),
-				remediation: "DeLive SQ is running, but the request timed out (e.g. remote query or cleanup still in progress); retry querying the existing task without creating a new submission",
+				remediation: "DeLive SQ is running, but the request timed out (e.g. remote query or cleanup still in progress); retry querying without creating a duplicate submission",
 				exitCode:    3,
 			}
 		}
@@ -557,6 +630,9 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 		if readErr != nil {
 			if isTranscribePost {
 				return unknownSubmissionError(c, readErr)
+			}
+			if isCliMutation {
+				return unknownWriteError(readErr)
 			}
 			return &cliError{
 				code:        "LIBRARY_UNAVAILABLE",
@@ -576,6 +652,12 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 				decodeErr = fmt.Errorf("incomplete error response (%s)", res.Status)
 			}
 			return unknownSubmissionError(c, decodeErr)
+		}
+		if isCliMutation && (decodeErr != nil || (detail.Code == "" && detail.Error == "")) {
+			if decodeErr == nil {
+				decodeErr = fmt.Errorf("incomplete error response (%s)", res.Status)
+			}
+			return unknownWriteError(decodeErr)
 		}
 		msg := detail.Error
 		if msg == "" {
@@ -606,6 +688,9 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 		if isTranscribePost {
 			return unknownSubmissionError(c, err)
 		}
+		if isCliMutation {
+			return unknownWriteError(err)
+		}
 		if isTranscribe {
 			return &cliError{
 				code:        "LIBRARY_UNAVAILABLE",
@@ -616,6 +701,30 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 		}
 		return err
 	}
+	if c.rawMindMap {
+		var envelope struct {
+			MindMap *struct {
+				Markdown string `json:"markdown"`
+			} `json:"mindMap"`
+		}
+		if err = json.Unmarshal(body, &envelope); err != nil {
+			return err
+		}
+		if envelope.MindMap == nil || strings.TrimSpace(envelope.MindMap.Markdown) == "" {
+			return &cliError{
+				code:        "MINDMAP_NOT_FOUND",
+				message:     "meeting has no mind map",
+				remediation: "create one first with: delive meetings mindmap set <ID> --file map.md",
+				exitCode:    5,
+			}
+		}
+		out := envelope.MindMap.Markdown
+		if !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		_, err = stdout.Write([]byte(out))
+		return err
+	}
 	if !c.export {
 		if c.field != "" {
 			var fields map[string]json.RawMessage
@@ -624,10 +733,26 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 			}
 			field, ok := fields[c.field]
 			if !ok {
-				return fmt.Errorf("%s unavailable in this app version", c.field)
+				if c.field == "mindMap" {
+					field = json.RawMessage("null")
+				} else {
+					return fmt.Errorf("%s unavailable in this app version", c.field)
+				}
 			}
 			if c.field == "versions" {
 				body, err = json.Marshal(map[string]json.RawMessage{"adoptedVersionId": fields["adoptedVersionId"], "versions": field})
+				if err != nil {
+					return err
+				}
+			} else if c.field == "mindMap" {
+				payload := map[string]json.RawMessage{
+					"sessionId": fields["sessionId"],
+					"mindMap":   field,
+				}
+				if fp, hasFp := fields["currentInputFingerprint"]; hasFp {
+					payload["currentInputFingerprint"] = fp
+				}
+				body, err = json.Marshal(payload)
 				if err != nil {
 					return err
 				}
@@ -639,6 +764,9 @@ func executeCommand(c command, conn localConnection, stdout io.Writer) error {
 		if err = json.Indent(&pretty, body, "", "  "); err != nil {
 			if isTranscribePost {
 				return unknownSubmissionError(c, err)
+			}
+			if isCliMutation {
+				return unknownWriteError(err)
 			}
 			if isTranscribe {
 				return &cliError{

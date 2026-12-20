@@ -1,9 +1,13 @@
 import { reviewVersions, selectedReviewVersion, reviewExport, canExportTimed } from '../utils/reviewVersions'
 import { useEffect } from 'react'
 import { useSessionStore } from '../stores/sessionStore'
+import { useSettingsStore } from '../stores/settingsStore'
 import { getTags, getTopics } from '../utils/settingsStorage'
 import { restoringBackup } from '../services/completeBackup'
+import { inputFingerprint } from '../services/aiSessionContext'
+import { classifyCliWriteError } from '../../../shared/cliWriteContract'
 import { classifyThrownError, TranscribeError } from '../../../shared/transcribeContract'
+import { executeCliSessionAction } from '../utils/cliSessionWrite'
 import {
   fileTaskApi,
   isIdempotencyKeyInFlight,
@@ -40,10 +44,11 @@ export function toSessionSummary(session: TranscriptSession): SessionSummary {
   }
 }
 
-export function toSessionDetail(session: TranscriptSession): SessionDetail {
+export function toSessionDetail(session: TranscriptSession, currentInputFingerprint?: string): SessionDetail {
   const versions = reviewVersions(session)
   return {
     adoptedVersionId: selectedReviewVersion(session, versions).id,
+    ...(currentInputFingerprint ? { currentInputFingerprint } : {}),
     versions: versions.map(({ id, kind, createdAt }) => ({ id, kind, createdAt })),
     images: session.images ?? [],
     id: session.id,
@@ -80,9 +85,15 @@ export function toSessionDetail(session: TranscriptSession): SessionDetail {
       ? {
           summary: session.postProcess.summary,
           actionItems: session.postProcess.actionItems,
+          completedActionItems: session.postProcess.completedActionItems,
           keywords: session.postProcess.keywords,
+          chapters: session.postProcess.chapters,
           titleSuggestion: session.postProcess.titleSuggestion,
           tagSuggestions: session.postProcess.tagSuggestions,
+          imageIds: session.postProcess.imageIds,
+          inputFingerprint: session.postProcess.inputFingerprint,
+          inputPreference: session.postProcess.inputPreference,
+          model: session.postProcess.model,
           generatedAt: session.postProcess.generatedAt,
           status: session.postProcess.status,
         }
@@ -91,7 +102,12 @@ export function toSessionDetail(session: TranscriptSession): SessionDetail {
       ? {
           markdown: session.mindMap.markdown,
           title: session.mindMap.title,
+          imageIds: session.mindMap.imageIds,
+          inputFingerprint: session.mindMap.inputFingerprint,
+          inputPreference: session.mindMap.inputPreference,
+          model: session.mindMap.model,
           generatedAt: session.mindMap.generatedAt,
+          updatedAt: session.mindMap.updatedAt,
           status: session.mindMap.status,
         }
       : undefined,
@@ -157,8 +173,21 @@ export function useApiIpcResponder(ready: boolean): void {
 
     cleanups.push(
       api.onApiGetSessionDetail((_event, requestId, sessionId) => {
-        const session = useSessionStore.getState().sessions.find(s => s.id === sessionId)
-        api.apiRespondSessionDetail(requestId, session ? toSessionDetail(session) : null)
+        void (async () => {
+          const session = useSessionStore.getState().sessions.find(s => s.id === sessionId)
+          if (!session) {
+            api.apiRespondSessionDetail(requestId, null)
+            return
+          }
+          let fingerprint: string | undefined
+          try {
+            const preference = useSettingsStore.getState().settings.aiPostProcess?.preferCorrectedText || 'auto'
+            fingerprint = await inputFingerprint(session, preference)
+          } catch {
+            // Non-fatal if WebCrypto is unavailable in a restricted test context.
+          }
+          api.apiRespondSessionDetail(requestId, toSessionDetail(session, fingerprint))
+        })()
       }),
     )
 
@@ -326,6 +355,22 @@ export function useApiIpcResponder(ready: boolean): void {
               respondRetry(requestId, { ok: true, data: task })
             } catch (error) {
               respondRetry(requestId, { ok: false, error: classifyThrownError(error) })
+            }
+          })()
+        }),
+      )
+    }
+
+    if (api.onCliSessionAction && api.cliRespondSessionAction) {
+      const respondAction = api.cliRespondSessionAction
+      cleanups.push(
+        api.onCliSessionAction((requestId, action) => {
+          void (async () => {
+            try {
+              const data = await executeCliSessionAction(action, toSessionDetail)
+              respondAction(requestId, { ok: true, data })
+            } catch (error) {
+              respondAction(requestId, { ok: false, error: classifyCliWriteError(error) })
             }
           })()
         }),

@@ -111,6 +111,7 @@ export type ReviewExportResult =
 
 export interface SessionDetail {
   adoptedVersionId: string
+  currentInputFingerprint?: string
   versions: { id: string; kind: string; createdAt: number }[]
   images: import('./sessionImages').SessionImage[]
   id: string
@@ -148,15 +149,30 @@ export interface SessionDetail {
     actionItems?: string[]
     completedActionItems?: string[]
     keywords?: string[]
+    chapters?: Array<{
+      title: string
+      summary?: string
+      startMs?: number
+      endMs?: number
+    }>
     titleSuggestion?: string
     tagSuggestions?: string[]
+    imageIds?: string[]
+    inputFingerprint?: string
+    inputPreference?: string
+    model?: string
     generatedAt?: number
     status?: string
   }
   mindMap?: {
     markdown: string
     title?: string
+    imageIds?: string[]
+    inputFingerprint?: string
+    inputPreference?: string
+    model?: string
     generatedAt?: number
+    updatedAt?: number
     status?: string
   }
   askHistory?: Array<{
@@ -328,6 +344,8 @@ export interface ElectronAPI {
   cliRespondTranscribeStatus?: (requestId: number, result: CliTranscribeResult<import('./transcribeContract').TranscribeTaskView>) => void
   onCliTranscribeRetry?: (callback: (requestId: number, taskId: string) => void) => () => void
   cliRespondTranscribeRetry?: (requestId: number, result: CliTranscribeResult<import('./transcribeContract').TranscribeTaskView>) => void
+  onCliSessionAction?: (callback: (requestId: number, action: import('./cliWriteContract').CliSessionAction) => void) => () => void
+  cliRespondSessionAction?: (requestId: number, result: import('./cliWriteContract').CliActionResult) => void
 
   apiUpdateOpenApiConfig: (config: { enabled: boolean; token: string }) => void
 

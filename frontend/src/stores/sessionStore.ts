@@ -66,6 +66,17 @@ export const SESSION_AUTOSAVE_MAX_WAIT_MS = 10_000
 let sessionAutosaveTimer: ReturnType<typeof setTimeout> | null = null
 let sessionAutosaveDeadline: number | null = null
 
+const postProcessGenerationEpoch = new Map<string, number>()
+const mindMapGenerationEpoch = new Map<string, number>()
+
+export function invalidateSessionPostProcessGeneration(sessionId: string): void {
+  postProcessGenerationEpoch.set(sessionId, (postProcessGenerationEpoch.get(sessionId) ?? 0) + 1)
+}
+
+export function invalidateSessionMindMapGeneration(sessionId: string): void {
+  mindMapGenerationEpoch.set(sessionId, (mindMapGenerationEpoch.get(sessionId) ?? 0) + 1)
+}
+
 function clearSessionAutosaveTimer(): void {
   if (sessionAutosaveTimer) {
     clearTimeout(sessionAutosaveTimer)
@@ -185,6 +196,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
     if (!state.currentSessionId) return state.sessions
 
     const snapshot = buildCurrentSessionSnapshot(overrides)
+    const synced = sessionRepository.syncInMemoryProgress(state.currentSessionId, snapshot)
+    if (synced) return synced
     return updateSessionInCollection(state.sessions, state.currentSessionId, {
       realtime: snapshot.realtime,
       transcript: snapshot.transcript,
@@ -459,6 +472,10 @@ export const useSessionStore = create<SessionState>((set, get) => {
         throwUserError('sessionNotFoundForMindMap')
       }
 
+      const generationEpoch = (mindMapGenerationEpoch.get(sessionId) ?? 0) + 1
+      mindMapGenerationEpoch.set(sessionId, generationEpoch)
+      const isCurrentGeneration = () => mindMapGenerationEpoch.get(sessionId) === generationEpoch
+
       const requestedAt = Date.now()
       get().updateSessionMindMap(sessionId, {
         status: 'pending',
@@ -479,16 +496,21 @@ export const useSessionStore = create<SessionState>((set, get) => {
           error: undefined,
           updatedAt: Date.now(),
         }
+        if (!isCurrentGeneration()) {
+          return get().sessions.find((item) => item.id === sessionId)?.mindMap ?? nextMindMap
+        }
         replaceSessionMindMap(sessionId, nextMindMap)
         return nextMindMap
       } catch (error) {
-        const message = error instanceof Error ? error.message : '思维导图生成失败'
-        get().updateSessionMindMap(sessionId, {
-          status: 'error',
-          error: message,
-          requestedAt,
-          updatedAt: Date.now(),
-        })
+        if (isCurrentGeneration()) {
+          const message = error instanceof Error ? error.message : '思维导图生成失败'
+          get().updateSessionMindMap(sessionId, {
+            status: 'error',
+            error: message,
+            requestedAt,
+            updatedAt: Date.now(),
+          })
+        }
         throw error
       }
     },
@@ -628,6 +650,10 @@ export const useSessionStore = create<SessionState>((set, get) => {
         throwUserError('sessionNotFoundForAnalysis')
       }
 
+      const generationEpoch = (postProcessGenerationEpoch.get(sessionId) ?? 0) + 1
+      postProcessGenerationEpoch.set(sessionId, generationEpoch)
+      const isCurrentGeneration = () => postProcessGenerationEpoch.get(sessionId) === generationEpoch
+
       const requestedAt = Date.now()
       get().updateSessionPostProcess(sessionId, {
         status: 'pending',
@@ -654,19 +680,26 @@ export const useSessionStore = create<SessionState>((set, get) => {
             requestedAt,
           }
 
+        if (!isCurrentGeneration()) {
+          return get().sessions.find((item) => item.id === sessionId)?.postProcess ?? nextPostProcess
+        }
         replaceSessionPostProcess(sessionId, nextPostProcess)
         return nextPostProcess
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'AI 后处理失败'
-        get().updateSessionPostProcess(sessionId, {
-          status: 'error',
-          error: message,
-          requestedAt,
-        })
+        if (isCurrentGeneration()) {
+          const message = error instanceof Error ? error.message : 'AI 后处理失败'
+          get().updateSessionPostProcess(sessionId, {
+            status: 'error',
+            error: message,
+            requestedAt,
+          })
+        }
         throw error
       }
     },
     deleteSession: async (id) => {
+      invalidateSessionPostProcessGeneration(id)
+      invalidateSessionMindMapGeneration(id)
       cancelAiTasks(id)
       queueImageRemoval({ sessionId: id })
       const { sessions: currentSessions, recoverySession } = get()

@@ -52,7 +52,7 @@ export function applySessionMetadataUpdate(
     currentSpeakers: state.currentSessionId === sessionId && updates.speakers
       ? updates.speakers
       : state.currentSpeakers,
-    currentPostProcess: state.currentSessionId === sessionId && updates.postProcess
+    currentPostProcess: state.currentSessionId === sessionId && Object.prototype.hasOwnProperty.call(updates, 'postProcess')
       ? updates.postProcess
       : state.currentPostProcess,
   }
