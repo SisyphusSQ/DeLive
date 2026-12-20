@@ -13,6 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.0-sq.11] - 2026-12-20
+
+### CLI 写会议元数据、AI 总结、导图与图片素材及正文 Mermaid 渲染（TOO-805）
+
+- 内置 CLI 新增面向 Agent 的完整写操作与一键原子导入，均严格挂载在同用户私有 CLI 通道（`/api/v1/cli/*`），外部开放 API 保持只读隔离：
+  - 元数据与分类：`delive meetings update <ID>`（标题、主题、标签全量替换/增量增删/清空，缺失标签默认自动创建，支持 `--no-create-tags` 严格校验）、`delive tags create` 与 `delive topics create`。
+  - AI 总结：`delive meetings summary set|clear <ID>`（支持 `--file`/`--stdin`、`--merge`、乐观锁 `--if-match-fingerprint`、AST 精确图片引用校验、自动写入 `inputFingerprint` 避免桌面端误报过期，仅修改完成状态/模型时保留旧指纹）；读取接口同步补齐 `chapters`、`completedActionItems`、`model`、`inputFingerprint`、`currentInputFingerprint`。
+  - 思维导图与图片素材：`delive meetings mindmap set|show --raw|clear <ID>`（Markmap 语法校验与草稿冲突保护 `--force`）、`delive meetings mindmap export <ID> --format md|svg|png`（离屏直出）、`delive meetings images add|update|remove <ID>`（安全暂存令牌与文件校验）。
+  - 一键原子导入：`delive meetings apply <ID> --file|--stdin` 在单次事务中原子写入元数据、AI 总结与思维导图，失败或并发冲突时补偿回滚，无半成品与孤儿标签。
+- 桌面回顾页 `MarkdownRenderer` 原生支持渲染 `mermaid` 代码块图表（明暗主题同步、图表/源码切换、复制、语法错误友好降级与空块终态），同步更新中英文 CLI 文档与 Agent Skill 文档。
+
+### 发行与验收
+
+- 开发及 5 轮独立交叉评审阶段，前端 68 个测试文件 / 569 项测试、ESLint（0 errors）、Go CLI 竞态测试（`go test -count=1 -race ./...`）、Electron 构建与隔离 E2E（含 12 项公开 API 404 隔离、严格重载落盘断言、导图导出及 Mermaid 视觉自审）以及 PR #31 远端 CI 均已通过；本次发版收尾按约定未重复执行测试。
+- GitHub 预发布提供版本说明与对应源码。macOS Apple Silicon 的 DMG 和 ZIP 在本机保留，采用 Developer ID 签名，未经 Apple 公证。
+
+---
+
 ## [2.3.0-sq.10] - 2026-12-20
 
 ### 主页与 CLI 上传已有录音转写（TOO-803）
